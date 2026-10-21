@@ -1,3 +1,4 @@
+import { WatchlistPage, WatchlistItem } from "./pages/watchlist.slint";
 import { PlayerSettingsValues } from "./types.slint";
 import { Theme } from "./theme.slint";
 import { TopNavButton, ButtonChip } from "./components/primitives.slint";
@@ -29,7 +30,28 @@ export component AppWindow inherits Window {
     default-font-size: 13px;
 
     in-out property <string> app_version;
+    in-out property <bool> watchlist_enabled: false;
+    in-out property <[WatchlistItem]> watchlist_items;
+    in-out property <[WatchlistItem]> watchlist_results;
+    in-out property <string> watchlist_query;
+    in-out property <string> watchlist_status;
+    in-out property <bool> watchlist_busy;
+    in-out property <bool> watchlist_searched;
+    callback watchlist_enabled_changed(bool);
+    callback watchlist_refresh();
+    callback watchlist_search();
+    callback watchlist_add(int);
+    callback watchlist_remove(int);
     in-out property <int> view: 0;
+    changed view => {
+        if (root.view < 3) {
+            root.watchlist_items = [];
+            root.watchlist_results = [];
+            root.watchlist_query = "";
+            root.watchlist_status = "";
+            root.watchlist_searched = false;
+        }
+    }
     in-out property <string> loading_message: "Checking sign-in…";
     in-out property <bool> loading_error: false;
     in-out property <string> loading_error_message: "No internet connection. Check your network and retry.";
@@ -373,6 +395,7 @@ export component AppWindow inherits Window {
             TopNavButton { label: "Transfers"; icon_name: "download"; active: root.view == 5; clicked => { root.view = 5; root.transfers_refresh(); } }
             TopNavButton { label: "Media"; icon_name: "media"; active: root.view == 4 || root.view == 8 || root.view == 10; clicked => { root.view = 4; root.media_collection_kind = 0; root.media_filter_index = 0; root.media_refresh(); } }
             TopNavButton { label: "Magnets"; icon_name: "magnet"; active: root.view == 9; clicked => { root.view = 9; } }
+            if (root.watchlist_enabled) : TopNavButton { label: "Watchlist"; icon_name: "media"; active: root.view == 11; clicked => { root.view = 11; root.watchlist_refresh(); } }
             TopNavButton { label: "Settings"; icon_name: "settings"; active: root.view == 6; clicked => { root.view = 6; root.settings_refresh(); if (root.settings_section == 1) { root.sync_refresh_profiles(); } if (root.settings_section == 3) { root.metadata_criteria_changed(); } } }
             Rectangle { width: 13px; Rectangle { x: 6px; y: (parent.height - self.height) / 2; width: 1px; height: 20px; background: Theme.border; } }
             ButtonChip { label: "Logout"; icon_name: "logout"; clicked => { root.logout(); } }
@@ -658,12 +681,30 @@ export component AppWindow inherits Window {
         cursor_hidden_changed(hide) => { root.player_cursor_hidden_changed(hide); }
     }
 
+    if (root.view == 11 && root.watchlist_enabled) : watchlist := WatchlistPage {
+        y: Theme.title_bar_height;
+        width: parent.width;
+        height: parent.height - Theme.title_bar_height;
+        items: root.watchlist_items;
+        results: root.watchlist_results;
+        query <=> root.watchlist_query;
+        busy: root.watchlist_busy;
+        searched: root.watchlist_searched;
+        status: root.watchlist_status;
+        search => { root.watchlist_search(); }
+        refresh => { root.watchlist_refresh(); }
+        add(index) => { root.watchlist_add(index); }
+        remove(index) => { root.watchlist_remove(index); }
+    }
+
     if (root.view == 6) : settings := SettingsPage {
         x: 0px;
         y: Theme.title_bar_height;
         width: parent.width;
         height: parent.height - Theme.title_bar_height;
         app_version: root.app_version;
+        watchlist_enabled: root.watchlist_enabled;
+        watchlist_enabled_changed(enabled) => { root.watchlist_enabled_changed(enabled); }
         section <=> root.settings_section;
         show_episode_skip_buttons: root.show_episode_skip_buttons;
         show_episode_skip_buttons_changed(enabled) => { root.show_episode_skip_buttons_changed(enabled); }

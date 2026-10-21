@@ -35,6 +35,8 @@ pub struct ConfigFile {
     pub files_sort_descending: bool,
     #[serde(default)]
     pub auto_metadata_fetch: bool,
+    #[serde(default)]
+    pub watchlist_enabled: bool,
     #[serde(default = "default_show_episode_skip_buttons")]
     pub show_episode_skip_buttons: bool,
 }
@@ -66,6 +68,7 @@ impl Default for ConfigFile {
             files_sort: 0,
             files_sort_descending: true,
             auto_metadata_fetch: false,
+            watchlist_enabled: false,
             show_episode_skip_buttons: true,
         }
     }
@@ -256,6 +259,19 @@ impl ConfigStore {
         let mut guard = self.inner.lock().unwrap();
         *guard = ConfigFile::default();
         write_atomic(&self.path, &*guard)
+    }
+
+    pub fn watchlist_enabled(&self) -> bool {
+        self.inner.lock().unwrap().watchlist_enabled
+    }
+
+    pub fn set_watchlist_enabled(&self, enabled: bool) -> Result<()> {
+        let mut guard = self.inner.lock().unwrap();
+        let mut updated = guard.clone();
+        updated.watchlist_enabled = enabled;
+        write_atomic(&self.path, &updated)?;
+        *guard = updated;
+        Ok(())
     }
 
     pub fn show_episode_skip_buttons(&self) -> bool {

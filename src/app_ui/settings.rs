@@ -60,6 +60,7 @@ pub(crate) fn install(
             app.set_tmdb_source(tmdb_source);
             app.set_auto_metadata_fetch_enabled(config.auto_metadata_fetch());
             app.set_show_episode_skip_buttons(config.show_episode_skip_buttons());
+            app.set_watchlist_enabled(config.watchlist_enabled());
 
             let profiles = sync_profiles.read().unwrap();
             let labels = profiles

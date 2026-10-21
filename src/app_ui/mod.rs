@@ -18,6 +18,7 @@ pub(crate) mod transfers;
 pub(crate) mod tv_show;
 pub(crate) mod updates;
 pub(crate) mod util;
+mod watchlist;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -218,6 +219,7 @@ pub(crate) fn install(app: &AppWindow, ctx: &UiCtx) {
         &ctx.services.rt,
     );
 
+    watchlist::install(app, &ctx.services);
     auth::install(app, &ctx.services, &ctx.state, &ctx.services.rt);
     transfers::install(app, &ctx.services, &ctx.state, &ctx.services.rt);
     magnets::install(app, &ctx.services, &ctx.state, &ctx.services.rt);

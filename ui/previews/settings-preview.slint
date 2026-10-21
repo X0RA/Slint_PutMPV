@@ -7,7 +7,10 @@ export component SettingsPreview inherits Window {
     preferred-height: 760px;
     background: Theme.bg;
     in-out property <bool> show_skip_buttons: true;
+    in-out property <bool> watchlist_enabled: true;
     SettingsPage {
+        watchlist_enabled: root.watchlist_enabled;
+        watchlist_enabled_changed(enabled) => { root.watchlist_enabled = enabled; }
         app_version: "Preview";
         show_episode_skip_buttons: root.show_skip_buttons;
         show_episode_skip_buttons_changed(enabled) => { root.show_skip_buttons = enabled; }

@@ -124,6 +124,8 @@ component DataRow inherits Rectangle {
 
 export component SettingsPage inherits Rectangle {
     in property <string> app_version;
+    in property <bool> watchlist_enabled;
+    callback watchlist_enabled_changed(bool);
     in-out property <int> section: 0;
     in property <bool> show_episode_skip_buttons: true;
     callback show_episode_skip_buttons_changed(bool);
@@ -273,7 +275,16 @@ export component SettingsPage inherits Rectangle {
             alignment: start;
 
             if (root.section == 0) : config-page := SectionContainer {
-                SettingsHead { title: "Configuration"; description: "Manage playback preferences and TMDB metadata keys."; }
+                SettingsHead { title: "Configuration"; description: "Manage general preferences, playback and TMDB metadata keys."; }
+                SettingsRow {
+                    label: "Show Watchlist tab";
+                    hint: "Keep a list of movies and TV shows on your put.io account. Hiding the tab keeps your saved list.";
+                    watchlist-toggle := Switch {
+                        accessible-label: "Show Watchlist tab";
+                        checked: root.watchlist_enabled;
+                        toggled => { root.watchlist_enabled_changed(self.checked); }
+                    }
+                }
                 Rectangle { height: 8px; }
                 Rectangle {
                     height: playback-card.preferred-height;

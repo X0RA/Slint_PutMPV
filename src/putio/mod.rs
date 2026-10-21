@@ -10,3 +10,5 @@ pub mod transfers;
 pub mod types;
 
 pub use client::PutioClient;
+
+pub mod watchlist;

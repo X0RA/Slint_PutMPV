@@ -1,0 +1,89 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ButtonChip, SearchField } from "../components/primitives.slint";
+
+export struct WatchlistItem { tmdb_id: int, is_tv: bool, title: string, year: string, saved: bool }
+
+component WatchlistRow inherits Rectangle {
+    in property <WatchlistItem> item;
+    in property <bool> result;
+    in property <bool> busy;
+    callback action();
+    height: 70px;
+    background: Theme.surface;
+    border-radius: 8px;
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 16px;
+        VerticalLayout {
+            spacing: 4px;
+            Text { text: root.item.title; color: Theme.text; font-size: 14px; overflow: elide; }
+            Text { text: (root.item.is_tv ? "TV show" : "Movie") + (root.item.year == "" ? "" : " · " + root.item.year); color: Theme.text_dim; font-size: 12px; }
+        }
+        ButtonChip {
+            label: root.result ? (root.item.saved ? "Added" : "Add") : "Remove";
+            enabled: !root.busy && (!root.result || !root.item.saved);
+            danger: !root.result;
+            clicked => { root.action(); }
+        }
+    }
+}
+
+export component WatchlistPage inherits Rectangle {
+    in property <[WatchlistItem]> items;
+    in property <[WatchlistItem]> results;
+    in-out property <string> query;
+    in property <bool> busy;
+    in property <bool> searched;
+    in property <string> status;
+    callback search();
+    callback refresh();
+    callback add(int);
+    callback remove(int);
+    background: Theme.bg;
+    VerticalLayout {
+        padding: 28px;
+        spacing: 16px;
+        HorizontalLayout {
+            Text { text: "Watchlist"; color: Theme.text; font-size: 26px; font-weight: 600; }
+            ButtonChip { label: "Refresh"; enabled: !root.busy; clicked => { root.refresh(); } }
+        }
+        Text { text: "Movies and TV shows you want to watch. Saved to your put.io account."; color: Theme.text_dim; font-size: 12px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 10px;
+            search-field := SearchField { text <=> root.query; placeholder: "Search TMDB for a movie or TV show…"; accepted => { if (!root.busy) { root.search(); } } }
+            search-button := ButtonChip { label: "Search"; primary: true; enabled: !root.busy && root.query != ""; clicked => { root.search(); } }
+            if (root.searched) : ButtonChip { label: "Clear"; enabled: !root.busy; clicked => { root.query = ""; root.search(); } }
+        }
+        if (root.busy || root.status != "") : Text { text: root.busy ? "Working…" : root.status; color: Theme.text_dim; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 24px;
+            if (root.searched) : VerticalLayout {
+                spacing: 10px;
+                Text { text: "Search results"; color: Theme.text; font-size: 17px; }
+                if (!root.busy && root.results.length == 0) : Text { text: "No matches found. Try another title."; color: Theme.text_dim; }
+                ScrollView {
+                    viewport-width: self.visible-width;
+                    VerticalLayout {
+                        spacing: 8px;
+                        for item[index] in root.results : WatchlistRow { item: item; result: true; busy: root.busy; action => { root.add(index); } }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 10px;
+                Text { text: "Your list · " + root.items.length; color: Theme.text; font-size: 17px; }
+                if (!root.busy && root.status == "" && root.items.length == 0) : Text { text: "Your watchlist is empty. Search for a title to add it."; color: Theme.text_dim; wrap: word-wrap; }
+                ScrollView {
+                    viewport-width: self.visible-width;
+                    VerticalLayout {
+                        spacing: 8px;
+                        for item[index] in root.items : WatchlistRow { item: item; busy: root.busy; action => { root.remove(index); } }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+        }
+    }
+}
