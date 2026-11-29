@@ -11,6 +11,8 @@ mod mpv_nodes;
 pub(crate) mod settings;
 mod settings_ui;
 mod sleep_inhibitor;
+#[cfg(target_os = "linux")]
+mod wayland_inhibitor;
 
 pub(crate) use app::refresh_watch_state_views;
 pub use app::{EmbeddedPlayer, PlaybackQueueItem};

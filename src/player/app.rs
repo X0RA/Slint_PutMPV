@@ -107,7 +107,7 @@ impl EmbeddedPlayer {
         let media_controls = engine
             .as_ref()
             .map(|engine| build_media_controls(app, engine.clone()));
-        let sleep_inhibitor = Arc::new(Mutex::new(SleepInhibitor::new()));
+        let sleep_inhibitor = Arc::new(Mutex::new(SleepInhibitor::for_window(app.as_weak())));
 
         if let Some(engine) = engine.clone() {
             register_renderer(app, engine, player_view);
@@ -317,6 +317,13 @@ fn register_renderer(app: &AppWindow, engine: Arc<PlayerEngine>, player_view: i3
         .window()
         .set_rendering_notifier(move |state, graphics_api| match state {
             slint::RenderingState::RenderingSetup => {
+                #[cfg(target_os = "linux")]
+                {
+                    super::wayland_inhibitor::mark_surface_ready();
+                    let _ = weak.upgrade_in_event_loop(|app| {
+                        super::wayland_inhibitor::reconcile(&app);
+                    });
+                }
                 let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = graphics_api else {
                     warn!("embedded player needs Slint's OpenGL renderer");
                     return;
@@ -360,6 +367,8 @@ fn register_renderer(app: &AppWindow, engine: Arc<PlayerEngine>, player_view: i3
                 }
             }
             slint::RenderingState::RenderingTeardown => {
+                #[cfg(target_os = "linux")]
+                super::wayland_inhibitor::on_surface_teardown();
                 renderer = None;
             }
             _ => {}
@@ -441,6 +450,7 @@ fn register_events(
                                     }
                                 });
                             } else {
+                                playback_state.lock().unwrap().active = false;
                                 subtitles::ended(&playback_state, &weak);
                                 if let Some(mc) = media_controls.clone() {
                                     let _ = weak.upgrade_in_event_loop(move |_| {
