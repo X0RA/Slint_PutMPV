@@ -71,17 +71,20 @@ jobs:
       - name: Clone, update, commit, push (as builder)
         env:
           SCRIPT: ${{ github.workspace }}/scripts/aur-update.py
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           chmod +r "$SCRIPT"
-          sudo -u builder -H --preserve-env=SCRIPT bash -euo pipefail <<'BUILDER'
+          sudo -u builder -H --preserve-env=SCRIPT,GITHUB_TOKEN bash -euo pipefail <<'BUILDER'
+            : "${GITHUB_TOKEN:?GITHUB_TOKEN missing in builder environment}"
+            export -n GITHUB_TOKEN
             export GIT_SSH_COMMAND="ssh -i /home/builder/.ssh/aur_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/builder/.ssh/known_hosts"
 
             workdir="$(mktemp -d)"
             cd "$workdir"
             git clone -q ssh://aur@aur.archlinux.org/putmpv-bin.git aur
             cd aur
-            python3 "$SCRIPT"
+            GITHUB_TOKEN="$GITHUB_TOKEN" python3 "$SCRIPT"
             if git diff --quiet; then
               echo "No changes — AUR already up to date."
               exit 0

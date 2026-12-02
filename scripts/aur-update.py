@@ -5,6 +5,7 @@ Usage: python3 aur-update.py
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -17,7 +18,19 @@ LINUX_ASSET_NAME = "putmpv-linux-x86_64"
 
 
 def fetch_json(url):
-    with urllib.request.urlopen(url) as r:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "putmpv-aur-update",
+    }
+    req = urllib.request.Request(url, headers=headers)
+    token = (
+        os.environ.get("GITHUB_TOKEN", "").strip()
+        or os.environ.get("GH_TOKEN", "").strip()
+    )
+    if token and url == LATEST_RELEASE_URL:
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=30) as r:
         return json.loads(r.read().decode())
 
 
@@ -80,7 +93,15 @@ def main():
             f.write(content)
         print(f"\nPKGBUILD updated: {current_ver} → {version}")
 
-    result = subprocess.run(["makepkg", "--printsrcinfo"], capture_output=True, text=True)
+    makepkg_env = {
+        k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")
+    }
+    result = subprocess.run(
+        ["makepkg", "--printsrcinfo"],
+        capture_output=True,
+        text=True,
+        env=makepkg_env,
+    )
     if result.returncode != 0:
         print("Error regenerating .SRCINFO:", result.stderr)
         sys.exit(1)
