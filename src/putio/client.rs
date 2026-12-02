@@ -88,19 +88,34 @@ impl PutioClient {
         token: &str,
         limit: usize,
     ) -> Result<Vec<u8>, ApiError> {
-        let mut response = self
-            .http
-            .get(url)
-            .header("Authorization", format!("token {token}"))
-            .send()
-            .await?;
+        self.get_bytes_limited_optional(url, Some(token), limit)
+            .await
+    }
+
+    pub async fn get_bytes_limited_optional(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<u8>, ApiError> {
+        let mut req = self.http.get(url);
+        if let Some(t) = token {
+            req = req.header("Authorization", format!("token {t}"));
+        }
+        let mut response = req.send().await?;
         if response.status() == StatusCode::UNAUTHORIZED {
-            return Err(ApiError::Unauthorized);
+            if token.is_some() {
+                return Err(ApiError::Unauthorized);
+            }
+            return Err(ApiError::Http(
+                response.status(),
+                "Download authorization failed".into(),
+            ));
         }
         if !response.status().is_success() {
             return Err(ApiError::Http(
                 response.status(),
-                "Subtitle request failed".into(),
+                "Download request failed".into(),
             ));
         }
         if response.content_length().is_some_and(|n| n > limit as u64) {

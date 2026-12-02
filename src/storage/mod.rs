@@ -10,7 +10,9 @@ pub mod files_store;
 pub mod imdb_store;
 pub mod matched_store;
 pub mod tmdb_store;
+pub mod track_prefs;
 pub mod tvmaze_store;
+pub mod watchlist_store;
 
 pub fn config_dir() -> Result<PathBuf> {
     let dirs = ProjectDirs::from("io", "putmpv", "PutMPV")

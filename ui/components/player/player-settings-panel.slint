@@ -12,6 +12,7 @@ export global PlayerSettingsDefaults {
         sub_scale: 1, sub_font: "sans-serif", sub_color_hex: "#FFFFFF", sub_color: #ffffff,
         sub_background_enabled: false, sub_background_hex: "#000000", sub_background: #000000bf,
         sub_opacity: 75, sub_position: 100, sub_delay: 0, sub_override: false,
+        sub_use_margins: true,
         video_locked: false, audio_locked: false, subtitles_locked: false,
     };
 }
@@ -313,7 +314,7 @@ export component PlayerSettingsPanel inherits Rectangle {
                 spacing: 0px; alignment: start;
                 VerticalLayout {
                     padding-top: 16px; padding-left: 20px; padding-right: 20px; padding-bottom: 4px;
-                    SettingsSubtitlePreview { values: root.values; }
+                    SettingsSubtitlePreview { values: root.values; app_subtitles: root.app_subtitles; }
                 }
                 if root.bitmap_subtitles : Rectangle {
                     height: bitmap-hint.preferred-height + 20px;
@@ -382,9 +383,57 @@ export component PlayerSettingsPanel inherits Rectangle {
                     SettingsSectionHeading { text: "POSITION & TIMING"; }
                     VerticalLayout {
                         spacing: 4px;
-                        HorizontalLayout { height: 16px; Text { text: "Vertical position"; horizontal-stretch: 1; font-family: PlaybackSettingsStyle.font; color: PlaybackSettingsStyle.label; font-size: 13px; } Text { text: root.values.sub_position >= 98 ? "Default (bottom)" : root.values.sub_position <= 2 ? "Top" : round(root.values.sub_position) + "%"; font-family: PlaybackSettingsStyle.font; font-size: 12px; color: PlaybackSettingsStyle.dim; } }
-                        SettingsSlider { label: "Vertical position"; value: root.values.sub_position; minimum: 0; maximum: 100; adjusted(value) => { root.number_changed("sub-position", value); } }
-                        HorizontalLayout { Text { text: "Top"; font-family: PlaybackSettingsStyle.font; font-size: 11px; color: PlaybackSettingsStyle.muted; horizontal-stretch: 1; } Text { text: "Bottom"; font-family: PlaybackSettingsStyle.font; font-size: 11px; color: PlaybackSettingsStyle.muted; horizontal-alignment: right; horizontal-stretch: 1; } }
+                        HorizontalLayout {
+                            height: 16px; spacing: 8px;
+                            Text { text: "Vertical position"; horizontal-stretch: 1; font-family: PlaybackSettingsStyle.font; color: PlaybackSettingsStyle.label; font-size: 13px; }
+                            SettingsButton {
+                                text: "Reset"; height: 16px; kind: "link";
+                                visible: round(root.values.sub_position) != 100;
+                                label: "Reset vertical position";
+                                clicked => { root.number_changed("sub-position", 100); }
+                            }
+                            Text {
+                                text: round(root.values.sub_position) == 100 ? "Default (100%)"
+                                    : root.values.sub_position <= 2 ? "Top"
+                                    : round(root.values.sub_position) > 100 ? "Below (" + round(root.values.sub_position) + "%)"
+                                    : round(root.values.sub_position) + "%";
+                                font-family: PlaybackSettingsStyle.font; font-size: 12px; color: PlaybackSettingsStyle.dim;
+                            }
+                        }
+                        SettingsSlider {
+                            label: "Vertical position";
+                            value: (root.app_subtitles || root.values.sub_use_margins) ? root.values.sub_position : min(100, root.values.sub_position);
+                            minimum: 0;
+                            maximum: (root.app_subtitles || root.values.sub_use_margins) ? 115 : 100;
+                            adjusted(value) => { root.number_changed("sub-position", value); }
+                        }
+                        Rectangle {
+                            height: 14px;
+                            Text {
+                                x: 0px;
+                                text: "Top";
+                                font-family: PlaybackSettingsStyle.font; font-size: 11px; color: PlaybackSettingsStyle.muted;
+                            }
+                            if root.app_subtitles || root.values.sub_use_margins : Text {
+                                x: clamp(parent.width * (100 / 115) - self.width / 2, 28px, max(28px, parent.width - self.width - 44px));
+                                text: "Default";
+                                font-family: PlaybackSettingsStyle.font; font-size: 11px; color: PlaybackSettingsStyle.muted;
+                            }
+                            Text {
+                                x: parent.width - self.width;
+                                text: (root.app_subtitles || root.values.sub_use_margins) ? "Below" : "Bottom (100%)";
+                                font-family: PlaybackSettingsStyle.font; font-size: 11px; color: PlaybackSettingsStyle.muted;
+                            }
+                        }
+                    }
+                    SettingsToggleRow {
+                        label: "Place subtitles in black bars";
+                        hint: root.app_subtitles
+                            ? "App rendering already uses the full window."
+                            : "Allow plain and styled ASS/SSA subtitles in black bars (enables positions above 100%)";
+                        checked: root.values.sub_use_margins;
+                        enabled: !root.app_subtitles;
+                        toggled(value) => { root.flag_changed("sub-use-margins", value); }
                     }
                     VerticalLayout {
                         spacing: 6px;

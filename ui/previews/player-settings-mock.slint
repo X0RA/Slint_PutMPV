@@ -60,6 +60,7 @@ export global MockPlayerSettings {
         else if key == "eq-enabled" { root.values.eq_enabled = value; }
         else if key == "sub-background-enabled" { root.values.sub_background_enabled = value; }
         else if key == "sub-override" { root.values.sub_override = value; }
+        else if key == "sub-use-margins" { root.values.sub_use_margins = value; }
     }
     public function lock(section: int) {
         if section == 0 { root.values.video_locked = !root.values.video_locked; }
@@ -82,6 +83,7 @@ export global MockPlayerSettings {
             root.values.sub_background_enabled = false; root.values.sub_background_hex = "#000000";
             root.values.sub_background = #000000bf; root.values.sub_opacity = 75;
             root.values.sub_position = 100; root.values.sub_delay = 0; root.values.sub_override = false;
+            root.values.sub_use_margins = true;
         }
     }
     public function preset(index: int) {

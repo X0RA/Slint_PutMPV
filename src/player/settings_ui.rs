@@ -56,6 +56,13 @@ fn read_config_defaults(mpv: &libmpv2::Mpv, session: &mut Session) {
         if let Ok(value) = mpv.get_property("sub-font") {
             s.font = value;
         }
+        let use_margins = mpv.get_property::<bool>("sub-use-margins").ok();
+        let force_margins = mpv.get_property::<bool>("sub-ass-force-margins").ok();
+        if let (Some(u), Some(f)) = (use_margins, force_margins) {
+            s.use_margins = u && f;
+        } else if let Some(u) = use_margins {
+            s.use_margins = u;
+        }
     }
 }
 
@@ -66,6 +73,7 @@ pub(crate) struct Controller {
     session: RefCell<Session>,
     applied: RefCell<Settings>,
     config_baseline: Option<Settings>,
+    baseline_sub_margin_y: i64,
     apply_timer: Timer,
     save_timer: Timer,
     dirty: Cell<bool>,
@@ -86,6 +94,10 @@ impl Controller {
         config: Arc<ConfigStore>,
     ) -> Rc<Self> {
         let mut session = Session::from_saved(config.player_settings());
+        let baseline_sub_margin_y = engine
+            .as_ref()
+            .and_then(|e| e.mpv().get_property::<i64>("sub-margin-y").ok())
+            .unwrap_or(22);
         let config_baseline = engine.as_ref().filter(|e| e.custom_config).map(|engine| {
             read_config_defaults(engine.mpv(), &mut session);
             session.values.clone()
@@ -100,6 +112,7 @@ impl Controller {
             config,
             applied: RefCell::new(session.values.clone()),
             config_baseline,
+            baseline_sub_margin_y,
             session: RefCell::new(session),
             apply_timer: Timer::default(),
             save_timer: Timer::default(),
@@ -225,6 +238,7 @@ impl Controller {
             sub_background: color(&s.background_color, s.background_opacity),
             sub_opacity: s.background_opacity as f32,
             sub_position: s.position as f32,
+            sub_use_margins: s.use_margins,
             sub_delay: s.delay as f32,
             sub_override: s.override_style,
             video_locked: session.locked[0],
@@ -444,6 +458,11 @@ impl Controller {
         let audio_old = previous(1);
         let sub_old = previous(2);
         let ov = video_old.map(|s| &s.video);
+        let s = &next.subtitles;
+        let effective_pos = settings::effective_sub_position(s);
+        let prev_effective_pos = sub_old.map(|o| settings::effective_sub_position(&o.subtitles));
+        let mpv_sub_pos = effective_pos.min(100.);
+        let prev_mpv_sub_pos = prev_effective_pos.map(|p| p.min(100.));
         for (key, value, previous) in [
             ("brightness", v.brightness, ov.map(|s| s.brightness)),
             ("contrast", v.contrast, ov.map(|s| s.contrast)),
@@ -456,21 +475,9 @@ impl Controller {
                 next.audio.delay,
                 audio_old.map(|s| s.audio.delay),
             ),
-            (
-                "sub-scale",
-                next.subtitles.scale,
-                sub_old.map(|s| s.subtitles.scale),
-            ),
-            (
-                "sub-pos",
-                next.subtitles.position,
-                sub_old.map(|s| s.subtitles.position),
-            ),
-            (
-                "sub-delay",
-                next.subtitles.delay,
-                sub_old.map(|s| s.subtitles.delay),
-            ),
+            ("sub-scale", s.scale, sub_old.map(|s| s.subtitles.scale)),
+            ("sub-pos", mpv_sub_pos, prev_mpv_sub_pos),
+            ("sub-delay", s.delay, sub_old.map(|s| s.subtitles.delay)),
         ] {
             if previous != Some(value) {
                 set_number(key, value)?;
@@ -480,7 +487,6 @@ impl Controller {
             mpv.set_property("audio-pitch-correction", v.preserve_pitch)
                 .context("Cannot adjust pitch preservation")?;
         }
-        let s = &next.subtitles;
         if sub_old.is_none_or(|o| o.subtitles.font != s.font) {
             set_text("sub-font", &s.font)?;
         }
@@ -492,6 +498,24 @@ impl Controller {
                 "sub-ass-override",
                 if s.override_style { "force" } else { "scale" },
             )?;
+        }
+        if sub_old.is_none_or(|o| o.subtitles.use_margins != s.use_margins) {
+            mpv.set_property("sub-use-margins", s.use_margins)
+                .context("Cannot adjust subtitle black bar placement")?;
+            mpv.set_property("sub-ass-force-margins", s.use_margins)
+                .context("Cannot adjust styled subtitle black bar placement")?;
+        }
+        let was_lowered = prev_effective_pos.is_some_and(|p| p > 100.);
+        if effective_pos > 100. || was_lowered || sub_old.is_none() {
+            let extra_span = (settings::SUBTITLE_POSITION_MAX - 100.).max(1.);
+            let factor = if effective_pos > 100. {
+                (1. - (effective_pos - 100.) / extra_span).clamp(0., 1.)
+            } else {
+                1.
+            };
+            let margin_y = ((self.baseline_sub_margin_y as f64) * factor).round() as i64;
+            mpv.set_property("sub-margin-y", margin_y)
+                .context("Cannot adjust subtitle bottom margin")?;
         }
         if sub_old.is_none_or(|o| {
             o.subtitles.background_enabled != s.background_enabled

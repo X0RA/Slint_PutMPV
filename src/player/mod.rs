@@ -15,7 +15,7 @@ mod sleep_inhibitor;
 mod wayland_inhibitor;
 
 pub(crate) use app::refresh_watch_state_views;
-pub use app::{EmbeddedPlayer, PlaybackQueueItem};
+pub use app::{EmbeddedPlayer, PlaybackMetadataStores, PlaybackQueueItem};
 
 use glow::HasContext;
 use std::ffi::{c_void, CStr, CString};

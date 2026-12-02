@@ -35,7 +35,8 @@ export component AppWindow inherits Window {
     in-out property <[WatchlistItem]> watchlist_results;
     in-out property <string> watchlist_query;
     in-out property <string> watchlist_status;
-    in-out property <bool> watchlist_busy;
+    in-out property <bool> watchlist_searching;
+    in-out property <bool> watchlist_syncing;
     in-out property <bool> watchlist_searched;
     callback watchlist_enabled_changed(bool);
     callback watchlist_refresh();
@@ -49,6 +50,8 @@ export component AppWindow inherits Window {
             root.watchlist_results = [];
             root.watchlist_query = "";
             root.watchlist_status = "";
+            root.watchlist_searching = false;
+            root.watchlist_syncing = false;
             root.watchlist_searched = false;
         }
     }
@@ -119,6 +122,7 @@ export component AppWindow inherits Window {
     in-out property <bool> player_subtitle_search_available: false;
     in-out property <bool> player_subtitle_search_error: false;
     in-out property <string> player_subtitle_search_status: "";
+    in-out property <string> player_subtitle_search_query: "";
     in-out property <string> player_subtitle_download_id: "";
     in-out property <string> player_selected_subtitle: "";
     in-out property <[PlayerTrack]> player_audio_tracks;
@@ -658,6 +662,7 @@ export component AppWindow inherits Window {
         subtitle_search_available: root.player_subtitle_search_available;
         subtitle_search_error: root.player_subtitle_search_error;
         subtitle_search_status: root.player_subtitle_search_status;
+        subtitle_search_query <=> root.player_subtitle_search_query;
         subtitle_download_id: root.player_subtitle_download_id;
         search_subtitles => { root.player_search_subtitles(); }
         select_subtitle_result(id) => { root.player_select_subtitle_result(id); }
@@ -695,7 +700,8 @@ export component AppWindow inherits Window {
         items: root.watchlist_items;
         results: root.watchlist_results;
         query <=> root.watchlist_query;
-        busy: root.watchlist_busy;
+        searching: root.watchlist_searching;
+        syncing: root.watchlist_syncing;
         searched: root.watchlist_searched;
         status: root.watchlist_status;
         search => { root.watchlist_search(); }

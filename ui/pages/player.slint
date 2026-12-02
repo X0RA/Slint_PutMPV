@@ -40,6 +40,7 @@ export component PlayerPage inherits FocusScope {
     in property <bool> subtitle_search_available: false;
     in property <bool> subtitle_search_error: false;
     in property <string> subtitle_search_status: "";
+    in-out property <string> subtitle_search_query: "";
     in property <string> subtitle_download_id: "";
     in-out property <string> selected_subtitle: "";
     in property <[PlayerTrack]> audio_tracks;
@@ -85,7 +86,7 @@ export component PlayerPage inherits FocusScope {
     }
 
     key-pressed(event) => {
-        if root.settings_open { return reject; }
+        if root.settings_open || controls.menus_open { return reject; }
         if (event.text == Key.LeftArrow) {
             root.reveal_controls();
             root.seek(max(0, root.position - 5));
@@ -138,7 +139,7 @@ export component PlayerPage inherits FocusScope {
 
     KeyBinding {
         keys: @keys(Space);
-        enabled: !root.settings_open;
+        enabled: !root.settings_open && !controls.menus_open;
         activated => {
             root.reveal_controls();
             root.toggle_play();
@@ -147,7 +148,7 @@ export component PlayerPage inherits FocusScope {
 
     KeyBinding {
         keys: @keys(C);
-        enabled: !root.settings_open;
+        enabled: !root.settings_open && !controls.menus_open;
         activated => {
             root.reveal_controls();
             root.toggle_captions();
@@ -156,7 +157,7 @@ export component PlayerPage inherits FocusScope {
 
     KeyBinding {
         keys: @keys(M);
-        enabled: !root.settings_open;
+        enabled: !root.settings_open && !controls.menus_open;
         activated => {
             root.reveal_controls();
             root.toggle_mute();
@@ -165,7 +166,7 @@ export component PlayerPage inherits FocusScope {
 
     KeyBinding {
         keys: @keys(F);
-        enabled: !root.settings_open;
+        enabled: !root.settings_open && !controls.menus_open;
         activated => {
             root.reveal_controls();
             root.toggle_fullscreen();
@@ -178,6 +179,9 @@ export component PlayerPage inherits FocusScope {
             root.reveal_controls();
             if (root.settings_open) {
                 root.close_settings();
+            } else if (controls.menus_open) {
+                controls.close_menus();
+                root.focus();
             } else if (root.playlist_open) {
                 root.playlist_open = false;
             } else {
@@ -241,7 +245,14 @@ export component PlayerPage inherits FocusScope {
     subtitle-box := Rectangle {
         visible: root.subtitle_render_mode == 1 && root.subtitle_text != "";
         x: max(24px, (parent.width - self.width) / 2);
-        y: max(8px, (parent.height - self.height - 24px) * root.settings_values.sub_position / 100);
+        y: max(
+            8px,
+            min(
+                parent.height - self.height - 4px,
+                8px + max(0px, parent.height - self.height - 32px) * clamp(root.settings_values.sub_position, 0, 100) / 100
+                    + 20px * max(0, clamp(root.settings_values.sub_position, 0, 115) - 100) / 15
+            )
+        );
         width: min(subtitle-content.preferred-width + 32px, parent.width - 48px);
         height: subtitle-content.preferred-height + 16px;
         border-radius: 4px;
@@ -287,6 +298,11 @@ export component PlayerPage inherits FocusScope {
         y: parent.height - self.height;
         width: parent.width;
         controls_visible: root.controls_visible;
+        changed menus_open => {
+            if !self.menus_open && !root.settings_open {
+                root.focus();
+            }
+        }
         paused <=> root.paused;
         position <=> root.position;
         duration: root.duration;
@@ -301,6 +317,7 @@ export component PlayerPage inherits FocusScope {
         subtitle_search_available: root.subtitle_search_available;
         subtitle_search_error: root.subtitle_search_error;
         subtitle_search_status: root.subtitle_search_status;
+        subtitle_search_query <=> root.subtitle_search_query;
         subtitle_download_id: root.subtitle_download_id;
         menu_max_height: min(420px, max(120px, root.height - 150px));
         search_subtitles => { root.search_subtitles(); }

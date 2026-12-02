@@ -35,7 +35,9 @@ use crate::storage::files_store::FilesStore;
 use crate::storage::imdb_store::ImdbStore;
 use crate::storage::matched_store::MatchedStore;
 use crate::storage::tmdb_store::TMDBStore;
+use crate::storage::track_prefs::TrackPrefsStore;
 use crate::storage::tvmaze_store::TVMazeStore;
+use crate::storage::watchlist_store::WatchlistStore;
 use crate::AppWindow;
 
 pub(crate) use models::UiModels;
@@ -64,6 +66,9 @@ pub(crate) struct Services {
     pub tvmaze_api: Arc<meta_api::TVMazeAPI>,
     pub file_state: Arc<std::sync::RwLock<FileStateStore>>,
     pub watch_sync: Arc<crate::sync::watch_session::WatchSyncService>,
+    pub watchlist_store: Arc<std::sync::RwLock<WatchlistStore>>,
+    pub watchlist_sync: Arc<crate::sync::watchlist_sync::WatchlistSyncService>,
+    pub track_prefs: Arc<std::sync::RwLock<TrackPrefsStore>>,
     pub client: PutioClient,
     pub rt: Arc<Runtime>,
 }

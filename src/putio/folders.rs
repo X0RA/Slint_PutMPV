@@ -108,6 +108,21 @@ pub async fn download_file(
     client.get_bytes(&resp.url, None).await
 }
 
+pub async fn download_file_limited(
+    client: &PutioClient,
+    token: &str,
+    file_id: u64,
+    limit: usize,
+) -> Result<Vec<u8>, ApiError> {
+    let url = format!("https://api.put.io/v2/files/{file_id}/url");
+    let resp = client
+        .get_json::<DownloadUrlResponse>(&url, Some(token))
+        .await?;
+    client
+        .get_bytes_limited_optional(&resp.url, None, limit)
+        .await
+}
+
 pub async fn rename_file(
     client: &PutioClient,
     token: &str,

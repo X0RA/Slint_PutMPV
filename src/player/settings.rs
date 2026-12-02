@@ -53,6 +53,10 @@ pub struct AudioSettings {
     pub preset: usize,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SubtitleSettings {
@@ -63,6 +67,8 @@ pub struct SubtitleSettings {
     pub background_color: String,
     pub background_opacity: f64,
     pub position: f64,
+    #[serde(default = "default_true")]
+    pub use_margins: bool,
     pub delay: f64,
     pub override_style: bool,
 }
@@ -77,6 +83,7 @@ impl Default for SubtitleSettings {
             background_color: "#000000".into(),
             background_opacity: 75.,
             position: 100.,
+            use_margins: true,
             delay: 0.,
             override_style: false,
         }
@@ -180,6 +187,16 @@ pub fn mpv_color(text: &str, opacity: f64) -> Result<String> {
     Ok(format!("#{a:02X}{r:02X}{g:02X}{b:02X}"))
 }
 
+pub const SUBTITLE_POSITION_MAX: f64 = 115.;
+
+pub fn effective_sub_position(sub: &SubtitleSettings) -> f64 {
+    if sub.use_margins {
+        sub.position.clamp(0., SUBTITLE_POSITION_MAX)
+    } else {
+        sub.position.clamp(0., 100.)
+    }
+}
+
 impl Settings {
     pub fn number(&mut self, key: &str, value: f64) -> Result<()> {
         if !value.is_finite() {
@@ -216,7 +233,7 @@ impl Settings {
             "speed" => (&mut self.video.speed, 0.25, 4.),
             "audio-delay" => (&mut self.audio.delay, -10., 10.),
             "sub-scale" => (&mut self.subtitles.scale, 0.5, 3.),
-            "sub-position" => (&mut self.subtitles.position, 0., 100.),
+            "sub-position" => (&mut self.subtitles.position, 0., SUBTITLE_POSITION_MAX),
             "sub-delay" => (&mut self.subtitles.delay, -3600., 3600.),
             "sub-opacity" => (&mut self.subtitles.background_opacity, 0., 100.),
             _ => {
@@ -285,6 +302,12 @@ impl Settings {
             "preserve-pitch" => self.video.preserve_pitch = value,
             "eq-enabled" => self.audio.eq_enabled = value,
             "sub-background-enabled" => self.subtitles.background_enabled = value,
+            "sub-use-margins" => {
+                self.subtitles.use_margins = value;
+                if !value && self.subtitles.position > 100. {
+                    self.subtitles.position = 100.;
+                }
+            }
             "sub-override" => self.subtitles.override_style = value,
             _ => bail!("Unknown player setting."),
         }
@@ -315,7 +338,7 @@ impl Settings {
         }
         let sub = &mut self.subtitles;
         sub.scale = bounded(sub.scale, 0.5, 3., 1.);
-        sub.position = bounded(sub.position, 0., 100., 100.);
+        sub.position = bounded(sub.position, 0., SUBTITLE_POSITION_MAX, 100.);
         sub.delay = bounded(sub.delay, -3600., 3600., 0.);
         sub.background_opacity = bounded(sub.background_opacity, 0., 100., 75.);
         if rgb(&sub.color).is_err() {
@@ -573,5 +596,38 @@ mod tests {
         assert_eq!(session.values.video.speed, 4.);
         assert_eq!(session.values.subtitles.color, "#FFFFFF");
         assert_eq!(session.locked, [true, false, true]);
+    }
+
+    #[test]
+    fn subtitle_position_and_black_bars_defaults_persist_and_reset() {
+        // Older saved subtitle configs without `use_margins` default to true,
+        // and out-of-range values clamp to SUBTITLE_POSITION_MAX (115).
+        let old: SavedSettings = serde_json::from_str(r#"{"subtitles":{"position":125}}"#).unwrap();
+        let mut session = Session::from_saved(old);
+        assert_eq!(session.values.subtitles.position, 115.);
+        assert!(session.values.subtitles.use_margins);
+
+        // Values above 115 clamp to 115, below 0 clamp to 0.
+        session.values.number("sub-position", 200.).unwrap();
+        assert_eq!(session.values.subtitles.position, 115.);
+        session.values.number("sub-position", -10.).unwrap();
+        assert_eq!(session.values.subtitles.position, 0.);
+        session.values.number("sub-position", 108.).unwrap();
+        assert_eq!(session.values.subtitles.position, 108.);
+        assert_eq!(effective_sub_position(&session.values.subtitles), 108.);
+
+        // Disabling black bars clamps position to 100 and persists.
+        session.values.flag("sub-use-margins", false).unwrap();
+        assert!(!session.values.subtitles.use_margins);
+        assert_eq!(session.values.subtitles.position, 100.);
+        let roundtrip: SavedSettings =
+            serde_json::from_str(&serde_json::to_string(&session.saved()).unwrap()).unwrap();
+        let restored = Session::from_saved(roundtrip);
+        assert_eq!(restored.values.subtitles.position, 100.);
+        assert!(!restored.values.subtitles.use_margins);
+
+        session.reset(2);
+        assert_eq!(session.values.subtitles.position, 100.);
+        assert!(session.values.subtitles.use_margins);
     }
 }

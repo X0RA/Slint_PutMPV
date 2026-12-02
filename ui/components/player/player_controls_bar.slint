@@ -21,6 +21,7 @@ export component PlayerControlsBar inherits Rectangle {
     in property <bool> subtitle_search_available: false;
     in property <bool> subtitle_search_error: false;
     in property <string> subtitle_search_status: "";
+    in-out property <string> subtitle_search_query: "";
     in property <string> subtitle_download_id: "";
     in-out property <string> selected_subtitle: "";
     in-out property <int> subtitle_render_mode: 0;
@@ -183,6 +184,7 @@ export component PlayerControlsBar inherits Rectangle {
             search_available: root.subtitle_search_available;
             search_error: root.subtitle_search_error;
             search_status: root.subtitle_search_status;
+            search_query <=> root.subtitle_search_query;
             download_id: root.subtitle_download_id;
             search => { root.search_subtitles(); }
             select_result(id) => { root.select_subtitle_result(id); }

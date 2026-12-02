@@ -13,6 +13,7 @@ use crate::putio::{self, oauth, PutioClient};
 use crate::storage::config::ConfigStore;
 use crate::storage::files_store::FilesStore;
 use crate::sync::watch_session::WatchSyncService;
+use crate::sync::watchlist_sync::WatchlistSyncService;
 use crate::AppWindow;
 
 use super::state::{OauthFlow, UiState};
@@ -26,6 +27,7 @@ struct AuthenticatedSessionRefresh {
     tree: Arc<RwLock<UnifiedDirectoryTree>>,
     sync_profiles: Arc<RwLock<Vec<putio::sync::SyncProfile>>>,
     watch_sync: Arc<WatchSyncService>,
+    watchlist_sync: Arc<WatchlistSyncService>,
     token: String,
     tree_success_log: Option<&'static str>,
     tree_error_log: &'static str,
@@ -51,6 +53,12 @@ impl AuthenticatedSessionRefresh {
             app.set_view(VIEW_FILES);
             app.invoke_request_refresh();
         });
+
+        // Ensure cached watchlist belongs to this account, then warm in background if enabled.
+        let _ = self.watchlist_sync.ensure_account_for_token(&self.token);
+        if self.cfg.watchlist_enabled() {
+            self.watchlist_sync.sync_background();
+        }
 
         match putio::config_kv::get(&self.client, &self.token, putio::config_kv::TMDB_KEY).await {
             Ok(value) => {
@@ -102,6 +110,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
     let files_store = services.files_store.clone();
     let sync_profiles = state.sync_profiles.clone();
     let watch_sync = services.watch_sync.clone();
+    let watchlist_sync = services.watchlist_sync.clone();
 
     app.on_sign_in({
         let weak = weak.clone();
@@ -113,6 +122,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
         let files_store = files_store.clone();
         let sync_profiles = sync_profiles.clone();
         let watch_sync = watch_sync.clone();
+        let watchlist_sync = watchlist_sync.clone();
         move || {
             if let Some(app) = weak.upgrade() {
                 app.set_view(VIEW_LOADING);
@@ -128,6 +138,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
             let files_store = files_store.clone();
             let sync_profiles = sync_profiles.clone();
             let watch_sync = watch_sync.clone();
+            let watchlist_sync = watchlist_sync.clone();
             let cancel = Arc::new(AtomicBool::new(false));
             oauth_flow_ref.borrow_mut().cancel = Some(cancel.clone());
             rt.spawn(async move {
@@ -172,6 +183,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
                                 tree,
                                 sync_profiles,
                                 watch_sync,
+                                watchlist_sync,
                                 token,
                                 tree_success_log: None,
                                 tree_error_log: "initial tree build failed",
@@ -267,9 +279,13 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
         let path_stack = path_stack_logout.clone();
         let current_folder = current_folder_logout.clone();
         let trash_items = trash_items_logout.clone();
+        let watchlist_sync = watchlist_sync.clone();
         move || {
             if let Err(e) = cfg.clear_oauth_token() {
                 warn!("clear token: {e}");
+            }
+            if let Err(e) = watchlist_sync.clear_local() {
+                warn!("clear watchlist cache: {e}");
             }
             *tree.write().unwrap() = UnifiedDirectoryTree::default();
             *current_folder.borrow_mut() = 0;
@@ -292,6 +308,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
         let tree = tree.clone();
         let sync_profiles = sync_profiles.clone();
         let watch_sync = watch_sync.clone();
+        let watchlist_sync = watchlist_sync.clone();
         let rt = rt.clone();
         move || {
             if let Some(app) = weak.upgrade() {
@@ -306,6 +323,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
                 tree.clone(),
                 sync_profiles.clone(),
                 watch_sync.clone(),
+                watchlist_sync.clone(),
                 &rt,
             );
         }
@@ -327,6 +345,7 @@ pub(crate) fn run_startup(
         state.tree.clone(),
         state.sync_profiles.clone(),
         services.watch_sync.clone(),
+        services.watchlist_sync.clone(),
         rt,
     );
 }
@@ -345,6 +364,7 @@ fn spawn_startup_check(
     tree: Arc<RwLock<UnifiedDirectoryTree>>,
     sync_profiles: Arc<RwLock<Vec<putio::sync::SyncProfile>>>,
     watch_sync: Arc<WatchSyncService>,
+    watchlist_sync: Arc<WatchlistSyncService>,
     rt: &Arc<Runtime>,
 ) {
     let token = cfg.oauth_token();
@@ -371,6 +391,7 @@ fn spawn_startup_check(
                     tree,
                     sync_profiles,
                     watch_sync,
+                    watchlist_sync,
                     token,
                     tree_success_log: Some("tree refresh done"),
                     tree_error_log: "tree refresh failed",
@@ -381,6 +402,7 @@ fn spawn_startup_check(
             Ok(false) => {
                 info!("stored token invalid, clearing");
                 let _ = cfg.clear_oauth_token();
+                let _ = watchlist_sync.clear_local();
                 let _ = weak.upgrade_in_event_loop(|app| {
                     app.set_loading_error(false);
                     app.set_view(VIEW_SPLASH);

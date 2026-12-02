@@ -1,6 +1,6 @@
 use std::{
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
 
 use i_slint_backend_winit::WinitWindowAccessor;
@@ -14,12 +14,19 @@ use tracing::warn;
 
 use crate::putio::{self, PutioClient};
 use crate::storage::config::ConfigStore;
+use crate::storage::track_prefs::{
+    assign_ordinals, TrackChoice, TrackMatch, TrackMetadata, TrackPrefsStore, TrackScope,
+};
 use crate::sync::watch_session::WatchSyncService;
 use crate::{AppWindow, PlayerPlaylistItem, PlayerTrack};
 
 use super::media_controls::{MediaCommand, MediaControlsWrapper};
 use super::sleep_inhibitor::SleepInhibitor;
 use super::{PlayerEngine, PlayerRenderer};
+
+#[path = "context.rs"]
+mod context;
+pub use context::PlaybackMetadataStores;
 
 #[path = "subtitles.rs"]
 mod subtitles;
@@ -54,6 +61,8 @@ struct PlayerPlaybackState {
     tried_fallback: bool,
     fallback_url: Option<String>,
     last_subtitle_track: Option<SharedString>,
+    current_scope: Option<TrackScope>,
+    track_selection_rev: u64,
     queue: Vec<PlaybackQueueItem>,
     current_index: Option<usize>,
 }
@@ -75,6 +84,7 @@ pub struct EmbeddedPlayer {
     config: Arc<ConfigStore>,
     rt: Arc<Runtime>,
     watch_sync: Arc<WatchSyncService>,
+    metadata_stores: PlaybackMetadataStores,
     player_view: i32,
     previous_view: Arc<Mutex<i32>>,
     media_controls: Option<SharedMediaControls>,
@@ -90,6 +100,8 @@ impl EmbeddedPlayer {
         rt: Arc<Runtime>,
         watch_sync: Arc<WatchSyncService>,
         segments_service: Arc<crate::segments::Service>,
+        metadata_stores: PlaybackMetadataStores,
+        track_prefs: Arc<RwLock<TrackPrefsStore>>,
         player_view: i32,
         files_view: i32,
     ) -> Self {
@@ -125,6 +137,8 @@ impl EmbeddedPlayer {
                 media_controls.clone(),
                 sleep_inhibitor.clone(),
                 segments_service,
+                metadata_stores.clone(),
+                track_prefs.clone(),
             );
         }
         if let Some(engine) = engine.clone() {
@@ -136,6 +150,8 @@ impl EmbeddedPlayer {
                 config.clone(),
                 rt.clone(),
                 watch_sync.clone(),
+                track_prefs,
+                metadata_stores.clone(),
                 player_view,
             );
         }
@@ -148,6 +164,7 @@ impl EmbeddedPlayer {
             config,
             rt,
             watch_sync,
+            metadata_stores,
             player_view,
             previous_view: Arc::new(Mutex::new(files_view)),
             media_controls,
@@ -202,6 +219,7 @@ impl EmbeddedPlayer {
             self.config.clone(),
             self.rt.clone(),
             self.watch_sync.clone(),
+            self.metadata_stores.clone(),
             self.player_view,
             queue[index].clone(),
             index,
@@ -239,6 +257,7 @@ impl EmbeddedPlayer {
                 state.active = false;
                 state.tried_fallback = false;
                 state.fallback_url = None;
+                state.current_scope = None;
                 state.queue.clear();
                 state.current_index = None;
             }
@@ -391,6 +410,8 @@ fn register_events(
     media_controls: Option<SharedMediaControls>,
     sleep_inhibitor: SharedSleepInhibitor,
     segments_service: Arc<crate::segments::Service>,
+    metadata_stores: PlaybackMetadataStores,
+    track_prefs: Arc<RwLock<TrackPrefsStore>>,
 ) {
     match engine.create_event_client() {
         Ok(event_client) => {
@@ -434,6 +455,7 @@ fn register_events(
                                     let config = config.clone();
                                     let rt = rt.clone();
                                     let watch_sync = watch_sync.clone();
+                                    let metadata_stores = metadata_stores.clone();
                                     move |app| {
                                         start_queue_item(
                                             &app,
@@ -443,6 +465,7 @@ fn register_events(
                                             config,
                                             rt,
                                             watch_sync,
+                                            metadata_stores,
                                             player_view,
                                             item,
                                             idx,
@@ -475,7 +498,7 @@ fn register_events(
                     Some(Ok(Event::FileLoaded)) => {
                         let duration = get_f64(&event_client, "duration").unwrap_or(0.0);
                         let path = get_string(&event_client, "path");
-                        let (resume, subtitle_epoch) = {
+                        let (resume, subtitle_epoch, start_track_rev, current_item, current_scope) = {
                             let mut state = playback_state.lock().unwrap();
                             // A previous file can finish opening after the queue selection changes.
                             if path.is_none()
@@ -487,11 +510,26 @@ fn register_events(
                             }
                             state.active = state.current_index.is_some();
                             state.subtitles.ready = state.active;
-                            let resume = state
+                            let current_item = state
                                 .current_index
                                 .and_then(|idx| state.queue.get(idx))
+                                .cloned();
+                            let resume = current_item
+                                .as_ref()
                                 .and_then(|item| watch_sync.start_session(item.file_id, duration));
-                            (resume, state.subtitles.epoch)
+                            let scope = state.current_scope.clone().or_else(|| {
+                                current_item.as_ref().map(|item| TrackScope {
+                                    file_id: item.file_id,
+                                    ..Default::default()
+                                })
+                            });
+                            (
+                                resume,
+                                state.subtitles.epoch,
+                                state.track_selection_rev,
+                                current_item,
+                                scope,
+                            )
                         };
                         segments::load(
                             &event_client,
@@ -507,11 +545,7 @@ fn register_events(
                         }
                         let mc_payload: Option<(SharedMediaControls, String, Option<f64>)> =
                             media_controls.as_ref().and_then(|mc| {
-                                let state = playback_state.lock().unwrap();
-                                let title = state
-                                    .current_index
-                                    .and_then(|idx| state.queue.get(idx))
-                                    .map(|item| item.title.clone())?;
+                                let title = current_item.as_ref().map(|item| item.title.clone())?;
                                 let dur = if duration > 0.0 { Some(duration) } else { None };
                                 Some((mc.clone(), title, dur))
                             });
@@ -523,14 +557,97 @@ fn register_events(
                         } else {
                             sleep_inhibitor.lock().unwrap().acquire();
                         }
-                        let tracks = read_tracks(&event_client);
+                        let mut tracks = read_tracks(&event_client);
+                        let (audio_match, sub_match) = match current_scope.as_ref() {
+                            Some(scope) => {
+                                let prefs = track_prefs.read().unwrap();
+                                (
+                                    prefs.resolve_audio(scope, &tracks.audio_meta),
+                                    prefs.resolve_subtitle(scope, &tracks.subtitle_meta),
+                                )
+                            }
+                            None => (TrackMatch::None, TrackMatch::None),
+                        };
+                        let engine_for_load = engine.clone();
                         let subtitle_state = playback_state.clone();
                         let _ = weak.upgrade_in_event_loop(move |app| {
-                            {
+                            let allow_restore = {
                                 let state = subtitle_state.lock().unwrap();
                                 if !state.subtitles.ready || state.subtitles.epoch != subtitle_epoch
                                 {
                                     return;
+                                }
+                                state.track_selection_rev == start_track_rev
+                            };
+                            let mut restored_any = false;
+                            if allow_restore {
+                                match audio_match {
+                                    TrackMatch::Select(id) => {
+                                        let id_str = id.to_string();
+                                        if tracks.selected_audio.as_str() != id_str {
+                                            if let Err(e) = engine_for_load.set_aid(&id_str) {
+                                                warn!(
+                                                    "could not restore remembered audio track: {e}"
+                                                );
+                                            } else {
+                                                restored_any = true;
+                                            }
+                                        }
+                                    }
+                                    TrackMatch::Off => {
+                                        if !tracks.selected_audio.is_empty() {
+                                            if let Err(e) = engine_for_load.set_aid("") {
+                                                warn!("could not disable audio track: {e}");
+                                            } else {
+                                                restored_any = true;
+                                            }
+                                        }
+                                    }
+                                    TrackMatch::None | TrackMatch::LoadExternal { .. } => {}
+                                }
+                                match sub_match {
+                                    TrackMatch::Off => {
+                                        if !tracks.selected_subtitle.is_empty() {
+                                            if let Err(e) = engine_for_load.set_sid("") {
+                                                warn!("could not restore subtitles off: {e}");
+                                            } else {
+                                                restored_any = true;
+                                            }
+                                        }
+                                    }
+                                    TrackMatch::Select(id) => {
+                                        let id_str = id.to_string();
+                                        if tracks.selected_subtitle.as_str() != id_str {
+                                            if let Err(e) = engine_for_load.set_sid(&id_str) {
+                                                warn!(
+                                                    "could not restore remembered subtitle track: {e}"
+                                                );
+                                            } else {
+                                                restored_any = true;
+                                            }
+                                        }
+                                    }
+                                    TrackMatch::LoadExternal { path, title, lang } => {
+                                        if let Err(e) =
+                                            engine_for_load.add_subtitle(&path, &title, &lang)
+                                        {
+                                            warn!("could not restore external subtitle: {e}");
+                                        } else {
+                                            restored_any = true;
+                                        }
+                                    }
+                                    TrackMatch::None => {}
+                                }
+                            }
+                            if restored_any || !allow_restore {
+                                tracks = read_tracks(engine_for_load.mpv());
+                            }
+                            if !tracks.selected_subtitle.is_empty() {
+                                let mut state = subtitle_state.lock().unwrap();
+                                if state.subtitles.ready && state.subtitles.epoch == subtitle_epoch
+                                {
+                                    state.last_subtitle_track =
+                                        Some(tracks.selected_subtitle.clone());
                                 }
                             }
                             if let Some((mc, title, dur)) = mc_payload {
@@ -643,6 +760,8 @@ fn register_callbacks(
     config: Arc<ConfigStore>,
     rt: Arc<Runtime>,
     watch_sync: Arc<WatchSyncService>,
+    track_prefs: Arc<RwLock<TrackPrefsStore>>,
+    metadata_stores: PlaybackMetadataStores,
     player_view: i32,
 ) {
     segments::register(
@@ -658,6 +777,7 @@ fn register_callbacks(
         client.clone(),
         config.clone(),
         rt.clone(),
+        track_prefs.clone(),
     );
     let weak = app.as_weak();
     let engine_for_play = engine.clone();
@@ -710,13 +830,27 @@ fn register_callbacks(
     let weak = app.as_weak();
     let engine_for_subtitle = engine.clone();
     let subtitle_state = playback_state.clone();
+    let subtitle_prefs = track_prefs.clone();
     app.on_player_select_subtitle(move |track_id| {
         subtitles::cancel_download(&subtitle_state, &weak);
-        if !track_id.is_empty() {
-            subtitle_state.lock().unwrap().last_subtitle_track = Some(track_id.clone());
+        {
+            let mut state = subtitle_state.lock().unwrap();
+            if !state.subtitles.ready {
+                return;
+            }
+            state.track_selection_rev = state.track_selection_rev.wrapping_add(1);
+            if !track_id.is_empty() {
+                state.last_subtitle_track = Some(track_id.clone());
+            }
         }
-        if let Err(e) = engine_for_subtitle.set_sid(track_id.as_str()) {
-            warn!("could not select embedded mpv subtitle track: {e}");
+        match engine_for_subtitle.set_sid(track_id.as_str()) {
+            Ok(()) => record_subtitle_selection(
+                &subtitle_state,
+                &subtitle_prefs,
+                &engine_for_subtitle,
+                track_id.as_str(),
+            ),
+            Err(e) => warn!("could not select embedded mpv subtitle track: {e}"),
         }
         if let Some(app) = weak.upgrade() {
             if let Err(e) =
@@ -730,6 +864,7 @@ fn register_callbacks(
     let weak = app.as_weak();
     let engine_for_captions = engine.clone();
     let captions_state = playback_state.clone();
+    let captions_prefs = track_prefs.clone();
     app.on_player_toggle_captions(move || {
         subtitles::cancel_download(&captions_state, &weak);
         let Some(app) = weak.upgrade() else {
@@ -737,22 +872,37 @@ fn register_callbacks(
         };
 
         let current = app.get_player_selected_subtitle();
-        let next = if current.is_empty() {
-            captions_state
-                .lock()
-                .unwrap()
-                .last_subtitle_track
-                .clone()
-                .or_else(|| first_available_subtitle(&app))
-                .unwrap_or_default()
-        } else {
-            captions_state.lock().unwrap().last_subtitle_track = Some(current);
-            SharedString::from("")
+        let next = {
+            let mut state = captions_state.lock().unwrap();
+            if !state.subtitles.ready {
+                return;
+            }
+            let next = if current.is_empty() {
+                state
+                    .last_subtitle_track
+                    .clone()
+                    .or_else(|| first_available_subtitle(&app))
+                    .unwrap_or_default()
+            } else {
+                state.last_subtitle_track = Some(current.clone());
+                SharedString::from("")
+            };
+            if current.is_empty() && next.is_empty() {
+                return;
+            }
+            state.track_selection_rev = state.track_selection_rev.wrapping_add(1);
+            next
         };
 
         app.set_player_selected_subtitle(next.clone());
-        if let Err(e) = engine_for_captions.set_sid(next.as_str()) {
-            warn!("could not toggle embedded mpv captions: {e}");
+        match engine_for_captions.set_sid(next.as_str()) {
+            Ok(()) => record_subtitle_selection(
+                &captions_state,
+                &captions_prefs,
+                &engine_for_captions,
+                next.as_str(),
+            ),
+            Err(e) => warn!("could not toggle embedded mpv captions: {e}"),
         }
         if let Err(e) =
             engine_for_captions.set_sub_visibility(app.get_player_subtitle_render_mode() == 0)
@@ -774,9 +924,24 @@ fn register_callbacks(
     });
 
     let engine_for_audio = engine.clone();
+    let audio_state = playback_state.clone();
+    let audio_prefs = track_prefs;
     app.on_player_select_audio(move |track_id| {
-        if let Err(e) = engine_for_audio.set_aid(track_id.as_str()) {
-            warn!("could not select embedded mpv audio track: {e}");
+        {
+            let mut state = audio_state.lock().unwrap();
+            if !state.subtitles.ready {
+                return;
+            }
+            state.track_selection_rev = state.track_selection_rev.wrapping_add(1);
+        }
+        match engine_for_audio.set_aid(track_id.as_str()) {
+            Ok(()) => record_audio_selection(
+                &audio_state,
+                &audio_prefs,
+                &engine_for_audio,
+                track_id.as_str(),
+            ),
+            Err(e) => warn!("could not select embedded mpv audio track: {e}"),
         }
     });
 
@@ -787,6 +952,7 @@ fn register_callbacks(
     let play_config = config.clone();
     let play_rt = rt.clone();
     let play_watch_sync = watch_sync.clone();
+    let play_metadata_stores = metadata_stores.clone();
     app.on_player_playlist_play(move |file_id| {
         let Ok(file_id) = file_id.as_str().parse::<u64>() else {
             return;
@@ -812,6 +978,7 @@ fn register_callbacks(
                 play_config.clone(),
                 play_rt.clone(),
                 play_watch_sync.clone(),
+                play_metadata_stores.clone(),
                 player_view,
                 item,
                 idx,
@@ -826,6 +993,7 @@ fn register_callbacks(
     let previous_config = config.clone();
     let previous_rt = rt.clone();
     let previous_watch_sync = watch_sync.clone();
+    let previous_metadata_stores = metadata_stores.clone();
     app.on_player_playlist_previous(move || {
         let Some(app) = weak.upgrade() else {
             return;
@@ -840,6 +1008,7 @@ fn register_callbacks(
                 previous_config.clone(),
                 previous_rt.clone(),
                 previous_watch_sync.clone(),
+                previous_metadata_stores.clone(),
                 player_view,
                 item,
                 idx,
@@ -864,6 +1033,7 @@ fn register_callbacks(
                 config.clone(),
                 rt.clone(),
                 watch_sync.clone(),
+                metadata_stores.clone(),
                 player_view,
                 item,
                 idx,
@@ -903,6 +1073,73 @@ fn register_callbacks(
     });
 }
 
+fn current_track_scope(playback_state: &Arc<Mutex<PlayerPlaybackState>>) -> Option<TrackScope> {
+    let state = playback_state.lock().unwrap();
+    if !state.subtitles.ready {
+        return None;
+    }
+    state.current_scope.clone().or_else(|| {
+        state
+            .current_index
+            .and_then(|idx| state.queue.get(idx))
+            .map(|item| TrackScope {
+                file_id: item.file_id,
+                ..Default::default()
+            })
+    })
+}
+
+fn record_subtitle_selection(
+    playback_state: &Arc<Mutex<PlayerPlaybackState>>,
+    track_prefs: &Arc<RwLock<TrackPrefsStore>>,
+    engine: &PlayerEngine,
+    track_id: &str,
+) {
+    let Some(scope) = current_track_scope(playback_state) else {
+        return;
+    };
+    let choice = if track_id.is_empty() {
+        TrackChoice::Off
+    } else {
+        let Ok(id) = track_id.parse::<i64>() else {
+            return;
+        };
+        let tracks = read_tracks(engine.mpv());
+        let Some(meta) = tracks.subtitle_meta.into_iter().find(|m| m.id == id) else {
+            return;
+        };
+        meta.to_choice()
+    };
+    if let Err(e) = track_prefs.write().unwrap().record_subtitle(&scope, choice) {
+        warn!("could not save subtitle track preference: {e}");
+    }
+}
+
+fn record_audio_selection(
+    playback_state: &Arc<Mutex<PlayerPlaybackState>>,
+    track_prefs: &Arc<RwLock<TrackPrefsStore>>,
+    engine: &PlayerEngine,
+    track_id: &str,
+) {
+    let Ok(id) = track_id.parse::<i64>() else {
+        return;
+    };
+    let Some(scope) = current_track_scope(playback_state) else {
+        return;
+    };
+    let tracks = read_tracks(engine.mpv());
+    let Some(meta) = tracks.audio_meta.into_iter().find(|m| m.id == id) else {
+        return;
+    };
+    if let Err(e) = track_prefs
+        .write()
+        .unwrap()
+        .record_audio(&scope, meta.to_choice())
+    {
+        warn!("could not save audio track preference: {e}");
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start_queue_item(
     app: &AppWindow,
@@ -912,6 +1149,7 @@ fn start_queue_item(
     config: Arc<ConfigStore>,
     rt: Arc<Runtime>,
     watch_sync: Arc<WatchSyncService>,
+    metadata_stores: PlaybackMetadataStores,
     player_view: i32,
     item: PlaybackQueueItem,
     index: usize,
@@ -933,6 +1171,8 @@ fn start_queue_item(
         state.tried_fallback = false;
         state.fallback_url = Some(fallback_url.clone());
         state.last_subtitle_track = None;
+        state.current_scope = None;
+        state.track_selection_rev = state.track_selection_rev.wrapping_add(1);
         state.current_index = Some(index);
     }
 
@@ -949,13 +1189,23 @@ fn start_queue_item(
     let weak = app.as_weak();
     let playback_title = item.title.clone();
     let file_id = item.file_id;
+    let item_for_ctx = item;
     let epoch = playback_state.lock().unwrap().subtitles.epoch;
     rt.spawn(async move {
-        let resolved = putio::stream::resolve_play_url(&client, &token, file_id).await;
+        let (resolved, resolved_ctx) = tokio::join!(
+            putio::stream::resolve_play_url(&client, &token, file_id),
+            tokio::task::spawn_blocking(move || {
+                context::resolve_item_context(&item_for_ctx, &metadata_stores)
+            })
+        );
         let _ = weak.upgrade_in_event_loop(move |app| {
             let mut state = playback_state.lock().unwrap();
             if state.subtitles.epoch != epoch {
                 return;
+            }
+            if let Ok(ctx) = resolved_ctx {
+                state.current_scope = Some(ctx.scope);
+                state.subtitles.context = ctx.search;
             }
             state.subtitles.original_url = resolved.as_ref().ok().cloned();
             let url = resolved.as_deref().unwrap_or(&fallback_url);
@@ -1057,9 +1307,11 @@ fn first_available_subtitle(app: &AppWindow) -> Option<SharedString> {
 #[derive(Debug)]
 struct PlayerTracks {
     subtitles: Vec<PlayerTrack>,
+    subtitle_meta: Vec<TrackMetadata>,
     selected_subtitle: SharedString,
     bitmap_subtitles: bool,
     audio: Vec<PlayerTrack>,
+    audio_meta: Vec<TrackMetadata>,
     selected_audio: SharedString,
 }
 
@@ -1169,7 +1421,9 @@ fn read_tracks(mpv: &Mpv) -> PlayerTracks {
         name: SharedString::from("Off"),
         detail: SharedString::from(""),
     }];
+    let mut subtitle_meta = Vec::new();
     let mut audio = Vec::new();
+    let mut audio_meta = Vec::new();
     let mut selected_subtitle = SharedString::from("");
     let mut bitmap_subtitles = false;
     let mut selected_audio = SharedString::from("");
@@ -1185,6 +1439,9 @@ fn read_tracks(mpv: &Mpv) -> PlayerTracks {
         let id_string = id.to_string();
         let selected = get_bool(mpv, &format!("{prefix}/selected")).unwrap_or(false);
         let default = get_bool(mpv, &format!("{prefix}/default")).unwrap_or(false);
+        let forced = get_bool(mpv, &format!("{prefix}/forced")).unwrap_or(false);
+        let external = get_bool(mpv, &format!("{prefix}/external")).unwrap_or(false);
+        let external_filename = get_string(mpv, &format!("{prefix}/external-filename"));
         let lang = get_string(mpv, &format!("{prefix}/lang"));
         let title = get_string(mpv, &format!("{prefix}/title"));
         let codec = get_string(mpv, &format!("{prefix}/codec"));
@@ -1195,7 +1452,7 @@ fn read_tracks(mpv: &Mpv) -> PlayerTracks {
             .or(lang.clone())
             .unwrap_or_else(|| format!("{label_base} {id}"));
         let mut detail_parts = Vec::new();
-        if let Some(lang) = lang {
+        if let Some(lang) = &lang {
             detail_parts.push(lang.to_uppercase());
         }
         if let Some(codec) = &codec {
@@ -1211,6 +1468,16 @@ fn read_tracks(mpv: &Mpv) -> PlayerTracks {
             name: SharedString::from(name),
             detail: SharedString::from(detail),
         };
+        let meta = TrackMetadata {
+            id,
+            lang,
+            title,
+            codec: codec.clone(),
+            forced,
+            external,
+            external_filename,
+            ordinal_in_lang: 0,
+        };
 
         match kind.as_str() {
             "sub" => {
@@ -1222,22 +1489,29 @@ fn read_tracks(mpv: &Mpv) -> PlayerTracks {
                     );
                 }
                 subtitles.push(track);
+                subtitle_meta.push(meta);
             }
             "audio" => {
                 if selected {
                     selected_audio = SharedString::from(id_string.as_str());
                 }
                 audio.push(track);
+                audio_meta.push(meta);
             }
             _ => {}
         }
     }
 
+    assign_ordinals(&mut subtitle_meta);
+    assign_ordinals(&mut audio_meta);
+
     PlayerTracks {
         subtitles,
+        subtitle_meta,
         selected_subtitle,
         bitmap_subtitles,
         audio,
+        audio_meta,
         selected_audio,
     }
 }

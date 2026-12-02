@@ -376,6 +376,7 @@ export component SettingsDivider inherits Rectangle {
 
 export component SettingsSubtitlePreview inherits Rectangle {
     in property <PlayerSettingsValues> values;
+    in property <bool> app_subtitles: false;
     height: 152px;
     vertical-stretch: 0;
     background: #1C1F27;
@@ -387,9 +388,16 @@ export component SettingsSubtitlePreview inherits Rectangle {
     accessible-label: "Live subtitle preview";
     Image { width: parent.width; height: parent.height; source: @image-url("../../assets/subtitle-settings-preview.svg"); image-fit: fill; }
     Text { x: 10px; y: 8px; text: "PREVIEW"; color: PlaybackSettingsStyle.muted; font-family: PlaybackSettingsStyle.font; font-size: 10px; font-weight: 600; letter-spacing: 0.6px; }
+    private property <float> effective_pos: (root.app_subtitles || root.values.sub_use_margins)
+        ? clamp(root.values.sub_position, 0, 115)
+        : clamp(root.values.sub_position, 0, 100);
     sample := Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 8px + max(0px, parent.height - self.height - 16px) * root.values.sub_position / 100;
+        y: min(
+            max(4px, parent.height - self.height - 2px),
+            8px + max(0px, parent.height - self.height - 24px) * min(100, root.effective_pos) / 100
+                + 14px * max(0, root.effective_pos - 100) / 15
+        );
         width: min(parent.width * 0.92, words.preferred-width + 16px);
         height: words.preferred-height + 4px;
         border-radius: 3px;

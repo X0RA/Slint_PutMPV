@@ -31,6 +31,9 @@ pub(crate) fn install(
     let tvmaze_store = services.tvmaze_store.clone();
     let imdb_store = services.imdb_store.clone();
     let file_state = services.file_state.clone();
+    let watchlist_store = services.watchlist_store.clone();
+    let watchlist_sync = services.watchlist_sync.clone();
+    let track_prefs = services.track_prefs.clone();
     let sync_profiles = state.sync_profiles.clone();
     let pending_local_clear = state.pending_local_clear.clone();
     let tree = state.tree.clone();
@@ -80,6 +83,8 @@ pub(crate) fn install(
         let tvmaze_store = tvmaze_store.clone();
         let imdb_store = imdb_store.clone();
         let file_state = file_state.clone();
+        let watchlist_store = watchlist_store.clone();
+        let track_prefs = track_prefs.clone();
         let sync_profiles = sync_profiles.clone();
         move || {
             let Some(app) = weak.upgrade() else {
@@ -139,6 +144,8 @@ pub(crate) fn install(
             let tmdb_path = tmdb_store.path();
             let tvmaze_path = tvmaze_store.path();
             let imdb_path = imdb_store.path();
+            let watchlist_path = watchlist_store.read().unwrap().path();
+            let track_prefs_path = track_prefs.read().unwrap().path();
             let rows = vec![
                 LocalDataRow {
                     name: "App configuration".into(),
@@ -180,6 +187,19 @@ pub(crate) fn install(
                     name: "IMDb ratings".into(),
                     desc: "Cached IMDb ratings from the public Agregarr ratings API.".into(),
                     path: path_label(&imdb_path).into(),
+                    enabled: true,
+                },
+                LocalDataRow {
+                    name: "Watchlist cache".into(),
+                    desc: "Local watchlist cache synced with your put.io PutMPV folder.".into(),
+                    path: path_label(&watchlist_path).into(),
+                    enabled: true,
+                },
+                LocalDataRow {
+                    name: "Track preferences".into(),
+                    desc: "Remembered audio and subtitle selections per video, folder, and series."
+                        .into(),
+                    path: path_label(&track_prefs_path).into(),
                     enabled: true,
                 },
             ];
@@ -523,6 +543,8 @@ pub(crate) fn install(
         let tmdb_store = tmdb_store.clone();
         let tvmaze_store = tvmaze_store.clone();
         let imdb_store = imdb_store.clone();
+        let watchlist_sync = watchlist_sync.clone();
+        let track_prefs = track_prefs.clone();
         let tree = tree.clone();
         let current_folder = current_folder.clone();
         let path_stack = path_stack.clone();
@@ -596,6 +618,31 @@ pub(crate) fn install(
                     app.set_local_data_status(message.into());
                     app.invoke_settings_refresh();
                 }
+                7 => {
+                    let had_unsynced = watchlist_sync.has_unsynced_changes();
+                    let message = match watchlist_sync.clear_local() {
+                        Ok(()) => {
+                            super::watchlist::clear_ui(&app);
+                            if had_unsynced {
+                                "Cleared local watchlist cache (unsynced local edits discarded)."
+                                    .to_string()
+                            } else {
+                                "Cleared local watchlist cache.".to_string()
+                            }
+                        }
+                        Err(e) => format!("Could not clear watchlist cache: {e}"),
+                    };
+                    app.set_local_data_status(message.into());
+                    app.invoke_settings_refresh();
+                }
+                8 => {
+                    let message = match track_prefs.write().unwrap().clear() {
+                        Ok(()) => "Cleared remembered audio and subtitle preferences.".to_string(),
+                        Err(e) => format!("Could not clear track preferences: {e}"),
+                    };
+                    app.set_local_data_status(message.into());
+                    app.invoke_settings_refresh();
+                }
                 _ => {
                     app.set_local_data_status(
                         "That local data store is not implemented in the Rust app yet.".into(),
@@ -620,6 +667,7 @@ pub(crate) fn install(
         let weak = weak.clone();
         let pending = pending_local_clear.clone();
         let cfg = config.clone();
+        let watchlist_sync = watchlist_sync.clone();
         let tree = tree.clone();
         let current_folder = current_folder.clone();
         let path_stack = path_stack.clone();
@@ -632,6 +680,7 @@ pub(crate) fn install(
             }
             let message = match cfg.reset_to_defaults() {
                 Ok(()) => {
+                    let _ = watchlist_sync.clear_local();
                     if let Some(app) = weak.upgrade() {
                         app.set_mpv_config_dirty(false);
                         app.set_mpv_config_status(

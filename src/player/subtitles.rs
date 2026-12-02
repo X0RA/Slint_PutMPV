@@ -1,5 +1,8 @@
+use std::sync::RwLock;
+
 use super::*;
-use crate::subtitles::{self as provider, Candidate};
+use crate::storage::track_prefs::{TrackChoice, TrackPrefsStore, TrackScope};
+use crate::subtitles::{self as provider, Candidate, SearchContext};
 
 #[derive(Default)]
 pub(super) struct Session {
@@ -7,6 +10,7 @@ pub(super) struct Session {
     request: u64,
     pub ready: bool,
     pub original_url: Option<String>,
+    pub context: SearchContext,
     candidates: Vec<Candidate>,
     job: Option<tokio::task::AbortHandle>,
     downloading: bool,
@@ -26,6 +30,7 @@ impl Session {
         self.epoch = self.epoch.wrapping_add(1);
         self.ready = false;
         self.original_url = None;
+        self.context = SearchContext::default();
         self.candidates.clear();
     }
 
@@ -40,6 +45,7 @@ pub(super) fn reset_ui(app: &AppWindow) {
     app.set_player_subtitle_search_available(false);
     app.set_player_subtitle_search_error(false);
     app.set_player_subtitle_search_status("".into());
+    app.set_player_subtitle_search_query("".into());
     app.set_player_subtitle_download_id("".into());
 }
 
@@ -78,6 +84,7 @@ pub(super) fn cancel_download(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn register(
     app: &AppWindow,
     engine: Arc<PlayerEngine>,
@@ -85,6 +92,7 @@ pub(super) fn register(
     client: PutioClient,
     config: Arc<ConfigStore>,
     rt: Arc<Runtime>,
+    track_prefs: Arc<RwLock<TrackPrefsStore>>,
 ) {
     let weak = app.as_weak();
     app.on_player_search_subtitles({
@@ -107,16 +115,30 @@ pub(super) fn register(
             else {
                 return;
             };
+            let manual_query = app.get_player_subtitle_search_query().trim().to_string();
+            let tried_fallback = playback.tried_fallback;
             let session = &mut playback.subtitles;
             session.cancel();
             session.candidates.clear();
+            let mut context = session.context.clone();
+            context.manual_query = (!manual_query.is_empty()).then_some(manual_query);
+            context.include_putio_mkv = tried_fallback
+                || session.original_url.is_none()
+                || app.get_player_subtitle_tracks().row_count() == 0;
             let (epoch, request, original_url) =
                 (session.epoch, session.request, session.original_url.clone());
             app.set_player_subtitle_search_results(ModelRc::default());
             app.set_player_subtitle_download_id("".into());
             app.set_player_subtitle_search_busy(true);
             app.set_player_subtitle_search_error(false);
-            app.set_player_subtitle_search_status("Searching put.io…".into());
+            app.set_player_subtitle_search_status(
+                if context.manual_query.is_some() {
+                    "Searching OpenSubtitles…"
+                } else {
+                    "Searching put.io & OpenSubtitles…"
+                }
+                .into(),
+            );
             let weak = weak.clone();
             let state = state.clone();
             let client = client.clone();
@@ -132,7 +154,8 @@ pub(super) fn register(
                     });
                 };
                 let result =
-                    provider::search(&client, &token, file_id, original_url, progress).await;
+                    provider::search(&client, &token, file_id, original_url, context, progress)
+                        .await;
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     let mut playback = state.lock().unwrap();
                     let session = &mut playback.subtitles;
@@ -175,6 +198,10 @@ pub(super) fn register(
         let mut playback = state.lock().unwrap();
         if !playback.active || !playback.subtitles.ready { return; }
         let Some(file_id) = playback.current_index.and_then(|i| playback.queue.get(i)).map(|i| i.file_id) else { return; };
+        let scope = playback.current_scope.clone().unwrap_or(TrackScope {
+            file_id,
+            ..Default::default()
+        });
         let session = &mut playback.subtitles;
         let Some(candidate) = session.candidates.iter().find(|c| c.id == id.as_str()).cloned() else { return; };
         session.cancel();
@@ -187,6 +214,7 @@ pub(super) fn register(
         let state = state.clone();
         let client = client.clone();
         let engine = engine.clone();
+        let track_prefs = track_prefs.clone();
         let token = config.oauth_token();
         let job = rt.spawn(async move {
             let result = provider::download(&client, &token, file_id, &candidate).await;
@@ -197,14 +225,29 @@ pub(super) fn register(
                 session.job = None;
                 session.downloading = false;
                 app.set_player_subtitle_download_id("".into());
-                let loaded = result.and_then(|path| engine.add_subtitle(&path, &candidate.name, &candidate.language_code));
+                let loaded = result.and_then(|path| {
+                    engine
+                        .add_subtitle(&path, &candidate.name, &candidate.language_code)
+                        .map(|()| path)
+                });
                 match loaded {
-                    Ok(()) => {
+                    Ok(path) => {
                         let _ = engine.set_sub_visibility(app.get_player_subtitle_render_mode() == 0);
                         let tracks = read_tracks(engine.mpv());
+                        playback.track_selection_rev =
+                            playback.track_selection_rev.wrapping_add(1);
                         playback.last_subtitle_track = Some(tracks.selected_subtitle.clone());
                         apply_tracks(&app, tracks);
                         app.set_player_subtitle_search_status("Subtitle loaded.".into());
+                        let choice = TrackChoice::External {
+                            path: path.to_string_lossy().into_owned(),
+                            title: candidate.name.clone(),
+                            lang: (!candidate.language_code.trim().is_empty())
+                                .then(|| candidate.language_code.clone()),
+                        };
+                        if let Err(e) = track_prefs.write().unwrap().record_subtitle(&scope, choice) {
+                            warn!("could not save external subtitle preference: {e}");
+                        }
                     }
                     Err(_) => {
                         app.set_player_subtitle_search_error(true);

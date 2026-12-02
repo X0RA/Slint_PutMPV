@@ -24,8 +24,9 @@ export component WatchlistPreview inherits Window {
             items: root.state == 1 ? [] : root.saved;
             results: [{ tmdb_id: 2, is_tv: false, title: "Arrival", year: "2016", saved: true }, { tmdb_id: 3, is_tv: true, title: "A new show without a release date", saved: false }];
             searched: root.state == 0;
-            busy: root.state == 2;
-            status: root.state == 3 ? "Could not sync watchlist. Check your connection and retry." : "";
+            searching: false;
+            syncing: root.state == 2;
+            status: root.state == 3 ? "Saved locally — could not sync with put.io." : "";
             query: root.state == 0 ? "Arrival" : "";
             add(index) => { root.saved = [{ tmdb_id: 2, is_tv: false, title: "Arrival", year: "2016", saved: true }, { tmdb_id: 3, is_tv: true, title: "A new show without a release date", saved: true }]; }
             remove(index) => { root.saved = []; }

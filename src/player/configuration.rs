@@ -116,6 +116,15 @@ pub fn create_mpv(config: &MpvConfig) -> Result<Mpv> {
         Ok(())
     })
     .context("Could not initialize mpv with this configuration")?;
+    // Reset runtime aid/sid overrides on every new file so a remembered track or
+    // explicit "Off" never leaks into unrelated files; user mpv.conf defaults stay intact.
+    let reset_all = mpv
+        .get_property::<String>("reset-on-next-file")
+        .is_ok_and(|v| v.split(',').any(|item| item.trim() == "all"));
+    if !reset_all {
+        let _ = mpv.command("change-list", &["reset-on-next-file", "append", "aid"]);
+        let _ = mpv.command("change-list", &["reset-on-next-file", "append", "sid"]);
+    }
     drop(temporary);
     Ok(mpv)
 }
@@ -171,5 +180,25 @@ mod tests {
         assert!(create_mpv(&config).is_err());
         let encoded = serde_json::to_string(&config).unwrap();
         assert_eq!(serde_json::from_str::<MpvConfig>(&encoded).unwrap(), config);
+    }
+
+    #[test]
+    fn resets_aid_and_sid_on_next_file_while_preserving_user_config() {
+        let mpv = create_mpv(&MpvConfig::default()).unwrap();
+        let reset = mpv.get_property::<String>("reset-on-next-file").unwrap();
+        let items: Vec<&str> = reset.split(',').map(str::trim).collect();
+        assert!(items.contains(&"aid"), "reset-on-next-file was {reset:?}");
+        assert!(items.contains(&"sid"), "reset-on-next-file was {reset:?}");
+
+        let mpv_all = create_mpv(&MpvConfig {
+            mode: ConfigMode::Text,
+            text: "reset-on-next-file=all\n".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let reset_all = mpv_all
+            .get_property::<String>("reset-on-next-file")
+            .unwrap();
+        assert_eq!(reset_all.trim(), "all");
     }
 }

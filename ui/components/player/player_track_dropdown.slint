@@ -20,6 +20,7 @@ export component PlayerTrackDropdown inherits Rectangle {
     in property <bool> search_available: false;
     in property <bool> search_error: false;
     in property <string> search_status;
+    in-out property <string> search_query: "";
     in property <string> download_id;
     in property <length> menu_max_height: 420px;
     callback search();
@@ -219,27 +220,84 @@ export component PlayerTrackDropdown inherits Rectangle {
                 }
             }
 
-            if root.enable_search : search-button := Rectangle {
+            if root.enable_search : search-row := Rectangle {
                 x: 4px; y: root.tracks_height + 4px;
                 width: scroll.visible-width - 8px; height: 36px;
-                border-radius: 5px;
-                background: search-touch.has-hover ? #9d8aff40 : #9d8aff26;
-                opacity: root.search_available && !root.search_busy && root.download_id == "" ? 1 : 0.55;
-                accessible-role: button;
-                accessible-label: root.search_error ? "Retry subtitle search" : "Search subtitles";
-                if root.search_busy : LoadingSpinner {
-                    x: 12px; y: 9px; width: 18px; height: 18px;
-                    label: "Searching subtitles";
+
+                query-box := Rectangle {
+                    x: 0px; y: 0px;
+                    width: max(0px, parent.width - 92px); height: 36px;
+                    border-radius: 5px;
+                    background: #0e0f13;
+                    border-width: 1px;
+                    border-color: query-input.has-focus ? #9d8aff : #ffffff1f;
+
+                    if root.search_query == "" : Text {
+                        x: 10px; y: 0px;
+                        width: parent.width - 20px; height: parent.height;
+                        text: "Title or IMDb ID (optional)";
+                        color: #6b6b6b;
+                        font-size: 12px; font-family: Theme.ui_font;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    query-input := TextInput {
+                        x: 10px; y: 0px;
+                        width: parent.width - (root.search_query == "" ? 20px : 34px);
+                        height: parent.height;
+                        text <=> root.search_query;
+                        color: Theme.text;
+                        font-size: 12px; font-family: Theme.ui_font;
+                        vertical-alignment: center;
+                        single-line: true;
+                        enabled: root.search_available && !root.search_busy && root.download_id == "";
+                        accepted => {
+                            if root.search_available && !root.search_busy && root.download_id == "" {
+                                root.search();
+                            }
+                        }
+                    }
+
+                    if root.search_query != "" && !root.search_busy && root.download_id == "" : Rectangle {
+                        x: parent.width - 26px; y: 6px;
+                        width: 22px; height: 24px;
+                        border-radius: 4px;
+                        background: clear-touch.has-hover ? #ffffff18 : transparent;
+                        Text {
+                            width: parent.width; height: parent.height;
+                            text: "×"; color: #9a9a9a;
+                            font-size: 14px; font-family: Theme.ui_font;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        clear-touch := TouchArea {
+                            clicked => { root.search_query = ""; }
+                        }
+                    }
                 }
-                Text {
-                    width: parent.width; height: parent.height;
-                    text: root.search_busy ? "Searching…" : (root.search_error ? "Retry search" : "Search");
-                    horizontal-alignment: center; vertical-alignment: center;
-                    color: Theme.accent_hi; font-size: 13px; font-family: Theme.ui_font;
-                }
-                search-touch := TouchArea {
-                    enabled: root.search_available && !root.search_busy && root.download_id == "";
-                    clicked => { root.search(); }
+
+                search-button := Rectangle {
+                    x: parent.width - 84px; y: 0px;
+                    width: 84px; height: 36px;
+                    border-radius: 5px;
+                    background: search-touch.has-hover ? #9d8aff40 : #9d8aff26;
+                    opacity: root.search_available && !root.search_busy && root.download_id == "" ? 1 : 0.55;
+                    accessible-role: button;
+                    accessible-label: root.search_error ? "Retry subtitle search" : "Search subtitles";
+                    if root.search_busy : LoadingSpinner {
+                        x: (parent.width - self.width) / 2; y: 9px; width: 18px; height: 18px;
+                        label: "Searching subtitles";
+                    }
+                    if !root.search_busy : Text {
+                        width: parent.width; height: parent.height;
+                        text: root.search_error ? "Retry" : "Search";
+                        horizontal-alignment: center; vertical-alignment: center;
+                        color: Theme.accent_hi; font-size: 13px; font-family: Theme.ui_font;
+                    }
+                    search-touch := TouchArea {
+                        enabled: root.search_available && !root.search_busy && root.download_id == "";
+                        clicked => { root.search(); }
+                    }
                 }
             }
             if root.enable_search && root.search_status != "" : Text {
