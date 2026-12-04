@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::tmdb_store::CacheEntry;
-use super::{config_dir, read_json, write_atomic};
+use super::{config_dir, read_json_or_quarantine, write_atomic_compact};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct TVMazeCache {
@@ -18,7 +18,7 @@ pub struct TVMazeCache {
 #[derive(Debug)]
 pub struct TVMazeStore {
     path: PathBuf,
-    access: Mutex<()>,
+    access: Mutex<TVMazeCache>,
 }
 
 impl TVMazeStore {
@@ -26,18 +26,19 @@ impl TVMazeStore {
     pub(crate) fn at_path(path: PathBuf) -> Self {
         Self {
             path,
-            access: Mutex::new(()),
+            access: Mutex::default(),
         }
     }
 
     pub fn load() -> Result<Self> {
         let path = config_dir()?.join("tvmaze.json");
-        if read_json::<TVMazeCache>(&path)?.is_none() {
-            write_atomic(&path, &TVMazeCache::default())?;
+        let data = read_json_or_quarantine(&path)?;
+        if !path.exists() {
+            write_atomic_compact(&path, &data)?;
         }
         Ok(Self {
             path,
-            access: Mutex::new(()),
+            access: Mutex::new(data),
         })
     }
 
@@ -46,43 +47,40 @@ impl TVMazeStore {
     }
 
     pub fn get_cached_data(&self, key: &str) -> Option<Value> {
-        let _access = self.access.lock().unwrap();
-        let cache = self.read_cache().ok()?;
+        let cache = self.access.lock().unwrap();
         cache.data.get(key).map(|e| e.data.clone())
     }
 
     pub fn set_cached_data(&self, key: &str, data: Value) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        let mut cache = self.read_cache()?;
+        let mut guard = self.access.lock().unwrap();
+        let mut cache = guard.clone();
         cache.data.insert(key.to_string(), CacheEntry { data });
-        self.save_cache(&cache)
+        write_atomic_compact(&self.path, &cache)?;
+        *guard = cache;
+        Ok(())
     }
 
     pub fn get_cache_snapshot(&self) -> Result<TVMazeCache> {
-        let _access = self.access.lock().unwrap();
-        self.read_cache()
+        Ok(self.access.lock().unwrap().clone())
     }
 
     pub fn clear_cache(&self) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        self.save_cache(&TVMazeCache::default())
+        let mut guard = self.access.lock().unwrap();
+        let empty = TVMazeCache::default();
+        write_atomic_compact(&self.path, &empty)?;
+        *guard = empty;
+        Ok(())
     }
 
     #[allow(dead_code)]
     pub fn clear_show_cache(&self, show_id: i32) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        let mut cache = self.read_cache()?;
+        let mut guard = self.access.lock().unwrap();
+        let mut cache = guard.clone();
         let prefix = format!("show_{show_id}_");
         cache.data.retain(|key, _| !key.starts_with(&prefix));
-        self.save_cache(&cache)
-    }
-
-    fn read_cache(&self) -> Result<TVMazeCache> {
-        Ok(read_json::<TVMazeCache>(&self.path)?.unwrap_or_default())
-    }
-
-    fn save_cache(&self, cache: &TVMazeCache) -> Result<()> {
-        write_atomic(&self.path, cache)
+        write_atomic_compact(&self.path, &cache)?;
+        *guard = cache;
+        Ok(())
     }
 }
 
@@ -96,7 +94,7 @@ mod tests {
         let dir = tempfile_path("tvmaze_store_clear");
         let store = TVMazeStore {
             path: dir.join("tvmaze.json"),
-            access: Mutex::new(()),
+            access: Mutex::default(),
         };
         store
             .set_cached_data("show_10_details", json!({"id": 10}))

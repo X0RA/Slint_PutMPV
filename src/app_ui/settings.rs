@@ -31,6 +31,7 @@ pub(crate) fn install(
     let tvmaze_store = services.tvmaze_store.clone();
     let imdb_store = services.imdb_store.clone();
     let file_state = services.file_state.clone();
+    let watch_sync = services.watch_sync.clone();
     let watchlist_store = services.watchlist_store.clone();
     let watchlist_sync = services.watchlist_sync.clone();
     let track_prefs = services.track_prefs.clone();
@@ -537,7 +538,7 @@ pub(crate) fn install(
     app.on_local_data_clear({
         let weak = weak.clone();
         let pending = pending_local_clear.clone();
-        let file_state = file_state.clone();
+        let watch_sync = watch_sync.clone();
         let files_store = files_store.clone();
         let matched_store = matched_store.clone();
         let tmdb_store = tmdb_store.clone();
@@ -559,22 +560,25 @@ pub(crate) fn install(
                     app.set_confirm_open(true);
                 }
                 1 => {
-                    let message = {
-                        let mut state = file_state.write().unwrap();
-                        let changed = state.clear_played();
-                        match state.save() {
-                            Ok(()) if changed => "Cleared played flags.".to_string(),
-                            Ok(()) => "No played flags to clear.".to_string(),
-                            Err(e) => format!("Could not clear played flags: {e}"),
-                        }
+                    let message = match watch_sync.clear_played() {
+                        Ok(true) => "Cleared played flags.".to_string(),
+                        Ok(false) => "No played flags to clear.".to_string(),
+                        Err(e) => format!("Could not clear played flags: {e}"),
                     };
                     app.set_local_data_status(message.into());
                     app.invoke_settings_refresh();
+                    // Watched/progress badges in Files, Media and an open show are now stale.
+                    request_refresh();
+                    app.invoke_media_refresh();
+                    if app.get_tv_show_series_id() != 0 {
+                        app.invoke_tv_show_season_changed(app.get_tv_show_season_idx());
+                    }
                 }
                 2 => {
                     let message = match files_store.clear() {
                         Ok(()) => {
                             *tree.write().unwrap() = UnifiedDirectoryTree::default();
+                            super::files::invalidate_tree_index();
                             *current_folder.borrow_mut() = 0;
                             *path_stack.borrow_mut() = vec![(0u64, "put.io".to_string())];
                             request_refresh();
@@ -693,6 +697,7 @@ pub(crate) fn install(
             };
             *pending.borrow_mut() = None;
             *tree.write().unwrap() = UnifiedDirectoryTree::default();
+            super::files::invalidate_tree_index();
             *current_folder.borrow_mut() = 0;
             *path_stack.borrow_mut() = vec![(0u64, "put.io".to_string())];
             if let Some(app) = weak.upgrade() {

@@ -11,14 +11,69 @@ export component PlayerProgress inherits Rectangle {
     height: 24px;
     background: transparent;
 
-    property <float> progress_fraction: root.duration > 0 ? max(0, min(root.position / root.duration, 1)) : 0;
-    property <float> seek_fraction: max(0, min(touch.mouse_x / root.width, 1));
+    // Scrubbing is tracked locally so the fill and time preview follow the
+    // pointer every frame without waiting for mpv. Live seeks are rate-limited
+    // while dragging, and one final seek is sent on release.
+    private property <bool> scrubbing: false;
+    // Keeps showing the released position until playback reports it, so the
+    // fill does not snap back to the pre-seek position for a frame or two.
+    private property <bool> settling: false;
+    private property <float> scrub_fraction: 0;
+    private property <bool> scrub_dirty: false;
+
+    private property <float> playback_fraction: root.duration > 0 ? max(0, min(root.position / root.duration, 1)) : 0;
+    private property <float> progress_fraction: root.scrubbing || root.settling ? root.scrub_fraction : root.playback_fraction;
+    private property <float> pointer_fraction: root.width > 0 ? max(0, min(touch.mouse_x / root.width, 1)) : 0;
+
+    private property <int> preview_total: max(0, round(root.duration * root.scrub_fraction));
+    private property <int> preview_hours: floor(root.preview_total / 3600);
+    private property <int> preview_minutes: floor((root.preview_total - root.preview_hours * 3600) / 60);
+    private property <int> preview_seconds: root.preview_total - root.preview_hours * 3600 - root.preview_minutes * 60;
+    private property <string> preview_label: (root.preview_hours > 0
+        ? root.preview_hours + ":" + (root.preview_minutes < 10 ? "0" : "") + root.preview_minutes
+        : "" + root.preview_minutes)
+        + ":" + (root.preview_seconds < 10 ? "0" : "") + root.preview_seconds;
+
+    function finish_scrub() {
+        root.scrubbing = false;
+        root.scrub_dirty = false;
+        root.settling = true;
+        settle-timer.stop();
+        settle-timer.start();
+        root.seek(root.duration * root.scrub_fraction);
+    }
+
+    changed position => {
+        if root.settling && abs(root.playback_fraction - root.scrub_fraction) < 0.005 {
+            root.settling = false;
+        }
+    }
+
+    live-seek-timer := Timer {
+        interval: 150ms;
+        running: root.scrubbing;
+        triggered => {
+            if root.scrub_dirty {
+                root.scrub_dirty = false;
+                root.seek(root.duration * root.scrub_fraction);
+            }
+        }
+    }
+
+    settle-timer := Timer {
+        interval: 1000ms;
+        running: false;
+        triggered => {
+            settle-timer.stop();
+            root.settling = false;
+        }
+    }
 
     bar := Rectangle {
         x: 0px;
         y: 3px;
         width: parent.width;
-        height: touch.has-hover || touch.pressed ? 6px : 4px;
+        height: touch.has-hover || root.scrubbing ? 6px : 4px;
         border-radius: 3px;
         background: #ffffff26;
 
@@ -40,8 +95,6 @@ export component PlayerProgress inherits Rectangle {
             height: parent.height;
             border-radius: parent.border-radius;
             background: #9d8aff;
-
-            animate width { duration: 90ms; easing: linear; }
         }
 
         handle := Rectangle {
@@ -51,21 +104,17 @@ export component PlayerProgress inherits Rectangle {
             height: 12px;
             border-radius: 6px;
             background: #ffffff;
-            opacity: touch.has-hover || touch.pressed ? 1 : 0;
+            opacity: touch.has-hover || root.scrubbing ? 1 : 0;
 
             animate opacity { duration: 100ms; easing: ease-out; }
         }
-
-        Rectangle { x: parent.width * 0.25; y: 0px; width: 3px; height: parent.height; border-radius: 1px; background: #ffffff66; }
-        Rectangle { x: parent.width * 0.55; y: 0px; width: 3px; height: parent.height; border-radius: 1px; background: #ffffff66; }
-        Rectangle { x: parent.width * 0.78; y: 0px; width: 3px; height: parent.height; border-radius: 1px; background: #ffffff66; }
     }
 
     Text {
         x: 0px;
         y: 12px;
-        text: root.position_label;
-        color: #5a5a5a;
+        text: root.scrubbing ? root.preview_label : root.position_label;
+        color: root.scrubbing ? #c8c8d0 : #5a5a5a;
         font-size: 11px;
         font-family: Theme.mono_font;
     }
@@ -82,14 +131,29 @@ export component PlayerProgress inherits Rectangle {
     touch := TouchArea {
         y: 0px;
         height: 12px;
-        clicked => {
-            if (root.duration > 0) {
-                root.seek(root.duration * root.seek_fraction);
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                if root.duration > 0 {
+                    root.scrubbing = true;
+                    root.scrub_fraction = root.pointer_fraction;
+                    // The first live seek goes out on the next timer tick.
+                    root.scrub_dirty = true;
+                }
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                if root.scrubbing {
+                    root.scrub_fraction = root.pointer_fraction;
+                    root.finish_scrub();
+                }
+            } else if event.kind == PointerEventKind.cancel {
+                if root.scrubbing {
+                    root.finish_scrub();
+                }
             }
         }
         moved => {
-            if (self.pressed && root.duration > 0) {
-                root.seek(root.duration * root.seek_fraction);
+            if root.scrubbing {
+                root.scrub_fraction = root.pointer_fraction;
+                root.scrub_dirty = true;
             }
         }
     }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::storage::config::ConfigStore;
-use crate::storage::file_state::{count_completed, FileStateEntry, FileStateFile, FileStateStore};
+use crate::storage::file_state::{count_completed, merge_entries, FileStateEntry, FileStateFile};
 use anyhow::{anyhow, Result};
 use tracing::warn;
 
@@ -39,13 +39,13 @@ pub async fn list_profiles(
     };
     let files = list_folder(client, token, folder.id).await?.files;
     let mut profiles = Vec::new();
-    for file in latest_profile_files(files).into_values() {
-        let Some(slug) = parse_profile_slug(&file.name) else {
+    for (slug, ids) in profile_snapshots(files) {
+        let (state, incorporated) =
+            collect_snapshots_best_effort(ids, |id| download_state(client, token, id)).await;
+        if incorporated.is_empty() {
+            warn!("skipping unreadable remote sync profile '{slug}' in profile list");
             continue;
-        };
-        let state = download_state(client, token, file.id)
-            .await
-            .unwrap_or_default();
+        }
         profiles.push(SyncProfile {
             name: profile_name_from_slug(cfg, &slug),
             slug,
@@ -56,23 +56,6 @@ pub async fn list_profiles(
     Ok(profiles)
 }
 
-pub async fn select_profile(
-    client: &PutioClient,
-    token: &str,
-    cfg: &ConfigStore,
-    store: &mut FileStateStore,
-    name: &str,
-) -> Result<String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(anyhow!("profile name cannot be empty"));
-    }
-    let slug = slugify(name)?;
-    sync_profile(client, token, store, &slug).await?;
-    cfg.set_file_state_sync_profile(&slug, name)?;
-    Ok(slug)
-}
-
 pub fn disable_sync(cfg: &ConfigStore) -> Result<()> {
     cfg.clear_file_state_sync_profile()
 }
@@ -80,37 +63,32 @@ pub fn disable_sync(cfg: &ConfigStore) -> Result<()> {
 pub async fn sync_profile(
     client: &PutioClient,
     token: &str,
-    store: &mut FileStateStore,
+    mut entries: BTreeMap<String, FileStateEntry>,
     slug: &str,
-) -> Result<()> {
+    create_empty: bool,
+) -> Result<BTreeMap<String, FileStateEntry>> {
     let folder_id = find_or_create_folder(client, token, REMOTE_FOLDER, 0).await?;
-    let profile_file = find_remote_profile(client, token, folder_id, slug).await?;
-    let remote = match &profile_file {
-        Some(file) => download_state(client, token, file.id).await?,
-        None => BTreeMap::new(),
-    };
-    store.merge(&remote);
-    store.save()?;
-    let body = serde_json::to_vec_pretty(&FileStateFile {
-        version: 1,
-        entries: store.entries().clone(),
-    })?;
+    let files = list_folder(client, token, folder_id).await?.files;
+    let ids = profile_snapshots(files).remove(slug).unwrap_or_default();
+    let (remote, incorporated) =
+        collect_snapshots(ids, |id| download_state(client, token, id)).await?;
+    merge_entries(&mut entries, &remote);
+    if entries == remote && incorporated.len() <= 1 && !(create_empty && incorporated.is_empty()) {
+        return Ok(entries);
+    }
     let canonical = profile_filename(slug);
-    let pre_upload_boundary = profile_file.as_ref().and_then(|f| f.updated_at.clone());
+    let body = serde_json::to_vec(&FileStateFile {
+        version: 1,
+        account_hash: None,
+        entries: entries.clone(),
+    })?;
     let uploaded = upload_file(client, token, folder_id, &canonical, body).await?;
-    let mut trashed: Vec<u64> = Vec::new();
-    if let Some(old) = profile_file {
-        if old.id != uploaded.id {
-            trashed = delete_profile_duplicates(
-                client,
-                token,
-                folder_id,
-                slug,
-                uploaded.id,
-                pre_upload_boundary.as_deref(),
-            )
-            .await?;
-        }
+    let trashed: Vec<_> = incorporated
+        .into_iter()
+        .filter(|id| *id != uploaded.id)
+        .collect();
+    if !trashed.is_empty() {
+        delete_files(client, token, &trashed).await?;
     }
     if uploaded.name != canonical {
         if let Err(e) = rename_file(client, token, uploaded.id, &canonical).await {
@@ -119,65 +97,12 @@ pub async fn sync_profile(
         }
     }
     if !trashed.is_empty() {
-        delete_trash_files(client, token, &trashed)
-            .await
-            .map_err(|e| anyhow!("could not purge profile files from put.io trash: {e}"))?;
+        if let Err(e) = delete_trash_files(client, token, &trashed).await {
+            // The replacement snapshot is already uploaded and old files trashed.
+            warn!("could not purge superseded profile files from put.io trash: {e}");
+        }
     }
-    Ok(())
-}
-
-async fn find_remote_profile(
-    client: &PutioClient,
-    token: &str,
-    folder_id: u64,
-    slug: &str,
-) -> Result<Option<PutIoFile>> {
-    Ok(list_folder(client, token, folder_id)
-        .await?
-        .files
-        .into_iter()
-        .filter(|file| {
-            file.file_type != "FOLDER" && parse_profile_slug(&file.name).as_deref() == Some(slug)
-        })
-        .max_by_key(|file| file.updated_at.clone()))
-}
-
-async fn delete_profile_duplicates(
-    client: &PutioClient,
-    token: &str,
-    folder_id: u64,
-    slug: &str,
-    keep_file_id: u64,
-    // ISO8601 updated_at of the profile file we downloaded at the start of
-    // this sync. Files newer than this were uploaded by another device after
-    // we began and must not be trashed — the next sync will merge their
-    // state in. If None, we never saw a prior profile (first sync), so the
-    // boundary is "before our upload" — equivalent to "any file other than
-    // the one we just uploaded".
-    pre_upload_boundary: Option<&str>,
-) -> Result<Vec<u64>> {
-    let filename = profile_filename(slug);
-    let ids = list_folder(client, token, folder_id)
-        .await?
-        .files
-        .into_iter()
-        .filter(|file| {
-            file.file_type != "FOLDER"
-                && (file.name == filename
-                    || parse_profile_slug(&file.name).as_deref() == Some(slug))
-                && file.id != keep_file_id
-                && match (pre_upload_boundary, file.updated_at.as_deref()) {
-                    (Some(boundary), Some(updated)) => updated <= boundary,
-                    // If we don't know the boundary or the file lacks a
-                    // timestamp, fall back to the old "delete everything
-                    // except keep_file_id" behavior.
-                    _ => true,
-                }
-        })
-        .map(|file| file.id)
-        .collect::<Vec<_>>();
-    delete_files(client, token, &ids).await?;
-    Ok(ids)
+    Ok(entries)
 }
 
 async fn download_state(
@@ -186,33 +111,76 @@ async fn download_state(
     file_id: u64,
 ) -> Result<BTreeMap<String, FileStateEntry>> {
     let bytes = download_file(client, token, file_id).await?;
-    if bytes.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    Ok(serde_json::from_slice::<FileStateFile>(&bytes)
-        .ok()
-        .filter(|file| file.version == 1)
-        .map(|file| file.entries)
-        .unwrap_or_default())
+    decode_state(&bytes)
 }
 
-fn latest_profile_files(files: Vec<PutIoFile>) -> BTreeMap<String, PutIoFile> {
-    let mut latest: BTreeMap<String, PutIoFile> = BTreeMap::new();
-    for file in files {
-        if file.file_type == "FOLDER" {
-            continue;
-        }
-        let Some(slug) = parse_profile_slug(&file.name) else {
-            continue;
-        };
-        match latest.get(&slug) {
-            Some(existing) if file.updated_at <= existing.updated_at => {}
-            _ => {
-                latest.insert(slug, file);
+fn decode_state(bytes: &[u8]) -> Result<BTreeMap<String, FileStateEntry>> {
+    let file: FileStateFile = serde_json::from_slice(bytes)?;
+    Ok(file.entries)
+}
+
+type Entries = BTreeMap<String, FileStateEntry>;
+
+async fn collect_snapshots_best_effort<F: std::future::Future<Output = Result<Entries>>>(
+    ids: Vec<u64>,
+    mut download: impl FnMut(u64) -> F,
+) -> (Entries, Vec<u64>) {
+    let mut merged = BTreeMap::new();
+    let mut incorporated = Vec::new();
+    for id in ids {
+        match download(id).await {
+            Ok(state) => {
+                merge_entries(&mut merged, &state);
+                incorporated.push(id);
+            }
+            Err(err) => {
+                warn!("skipping undecodable remote sync snapshot {id}: {err}");
             }
         }
     }
-    latest
+    (merged, incorporated)
+}
+
+async fn collect_snapshots<F: std::future::Future<Output = Result<Entries>>>(
+    ids: Vec<u64>,
+    mut download: impl FnMut(u64) -> F,
+) -> Result<(Entries, Vec<u64>)> {
+    if ids.is_empty() {
+        return Ok((BTreeMap::new(), Vec::new()));
+    }
+    let mut merged = BTreeMap::new();
+    let mut incorporated = Vec::new();
+    let mut last_err = None;
+    for id in ids {
+        match download(id).await {
+            Ok(state) => {
+                merge_entries(&mut merged, &state);
+                incorporated.push(id);
+            }
+            Err(err) => {
+                // Never include an undecodable or newer-version file in the purge list.
+                warn!("skipping undecodable remote sync snapshot {id}: {err}");
+                last_err = Some(err);
+            }
+        }
+    }
+    if incorporated.is_empty() {
+        return Err(last_err.unwrap_or_else(|| anyhow!("no remote profile snapshots decoded")));
+    }
+    Ok((merged, incorporated))
+}
+
+fn profile_snapshots(mut files: Vec<PutIoFile>) -> BTreeMap<String, Vec<u64>> {
+    files.sort_by_key(|file| std::cmp::Reverse((file.updated_at.clone(), file.id)));
+    let mut profiles: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    for file in files {
+        if file.file_type != "FOLDER" {
+            if let Some(slug) = parse_profile_slug(&file.name) {
+                profiles.entry(slug).or_default().push(file.id);
+            }
+        }
+    }
+    profiles
 }
 
 pub fn slugify(name: &str) -> Result<String> {
@@ -267,6 +235,31 @@ fn profile_name_from_slug(cfg: &ConfigStore, slug: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn undecodable_snapshots_are_never_purged_and_block_empty_overwrite() {
+        let download = |id| async move {
+            match id {
+                1 => decode_state(br#"{"version":1,"entries":{"a":{"updated_at":1},"b":{}}}"#),
+                2 => decode_state(br#"{"version":1,"entries":{"a":{"updated_at":2},"c":{}}}"#),
+                3 => decode_state(b"broken"),
+                _ => decode_state(br#"{"version":2,"entries":{}}"#),
+            }
+        };
+        let (merged, purge_candidates) = collect_snapshots(vec![1, 2], download).await.unwrap();
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged["a"].updated_at, 2);
+        assert_eq!(purge_candidates, [1, 2]);
+        // Healthy snapshot alongside a stray corrupt/newer file: healthy one is merged,
+        // undecodable one is excluded from purge_candidates.
+        for bad in [3, 4] {
+            let (partial, purgable) = collect_snapshots(vec![1, bad], download).await.unwrap();
+            assert_eq!(partial.len(), 2);
+            assert_eq!(purgable, [1]);
+            // If every snapshot for the profile is undecodable, fail instead of overwriting.
+            assert!(collect_snapshots(vec![bad], download).await.is_err());
+        }
+    }
 
     #[test]
     fn slugifies_profile_names() {

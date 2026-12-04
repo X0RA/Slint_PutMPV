@@ -6,7 +6,7 @@ use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{config_dir, read_json, write_atomic};
+use super::{config_dir, read_json_or_quarantine, write_atomic_compact};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CacheEntry {
@@ -24,18 +24,19 @@ pub struct TMDBCache {
 #[derive(Debug)]
 pub struct TMDBStore {
     path: PathBuf,
-    access: Mutex<()>,
+    access: Mutex<TMDBCache>,
 }
 
 impl TMDBStore {
     pub fn load() -> Result<Self> {
         let path = config_dir()?.join("tmdb.json");
-        if read_json::<TMDBCache>(&path)?.is_none() {
-            write_atomic(&path, &TMDBCache::default())?;
+        let data = read_json_or_quarantine(&path)?;
+        if !path.exists() {
+            write_atomic_compact(&path, &data)?;
         }
         Ok(Self {
             path,
-            access: Mutex::new(()),
+            access: Mutex::new(data),
         })
     }
 
@@ -44,8 +45,7 @@ impl TMDBStore {
     }
 
     pub fn get_cached_data(&self, key: &str) -> Option<Value> {
-        let _access = self.access.lock().unwrap();
-        let cache = self.read_cache().ok()?;
+        let cache = self.access.lock().unwrap();
         let (media_type, id, cache_key) = split_tmdb_key(key).ok()?;
         match media_type {
             "movie" => cache.movies.get(id)?.get(cache_key).map(|e| e.data.clone()),
@@ -55,8 +55,8 @@ impl TMDBStore {
     }
 
     pub fn set_cached_data(&self, key: &str, data: Value) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        let mut cache = self.read_cache()?;
+        let mut guard = self.access.lock().unwrap();
+        let mut cache = guard.clone();
         let (media_type, id, cache_key) = split_tmdb_key(key)?;
         let entry = CacheEntry { data };
         match media_type {
@@ -76,41 +76,41 @@ impl TMDBStore {
             }
             _ => return Err(anyhow!("invalid media type: {media_type}")),
         }
-        self.save_cache(&cache)
+        write_atomic_compact(&self.path, &cache)?;
+        *guard = cache;
+        Ok(())
     }
 
     pub fn get_cache_snapshot(&self) -> Result<TMDBCache> {
-        let _access = self.access.lock().unwrap();
-        self.read_cache()
+        Ok(self.access.lock().unwrap().clone())
     }
 
     pub fn clear_cache(&self) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        self.save_cache(&TMDBCache::default())
+        let mut guard = self.access.lock().unwrap();
+        let empty = TMDBCache::default();
+        write_atomic_compact(&self.path, &empty)?;
+        *guard = empty;
+        Ok(())
     }
 
     #[allow(dead_code)]
     pub fn clear_movie_cache(&self, movie_id: i32) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        let mut cache = self.read_cache()?;
+        let mut guard = self.access.lock().unwrap();
+        let mut cache = guard.clone();
         cache.movies.remove(&movie_id.to_string());
-        self.save_cache(&cache)
+        write_atomic_compact(&self.path, &cache)?;
+        *guard = cache;
+        Ok(())
     }
 
     #[allow(dead_code)]
     pub fn clear_tv_cache(&self, series_id: i32) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        let mut cache = self.read_cache()?;
+        let mut guard = self.access.lock().unwrap();
+        let mut cache = guard.clone();
         cache.tv.remove(&series_id.to_string());
-        self.save_cache(&cache)
-    }
-
-    fn read_cache(&self) -> Result<TMDBCache> {
-        Ok(read_json::<TMDBCache>(&self.path)?.unwrap_or_default())
-    }
-
-    fn save_cache(&self, cache: &TMDBCache) -> Result<()> {
-        write_atomic(&self.path, cache)
+        write_atomic_compact(&self.path, &cache)?;
+        *guard = cache;
+        Ok(())
     }
 }
 
@@ -138,7 +138,7 @@ mod tests {
         let dir = tempfile_path("tmdb_store_split");
         let store = TMDBStore {
             path: dir.join("tmdb.json"),
-            access: Mutex::new(()),
+            access: Mutex::default(),
         };
 
         store

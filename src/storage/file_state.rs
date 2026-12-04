@@ -1,17 +1,31 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::{config_dir, write_atomic};
+use super::{config_dir, read_json_or_quarantine, write_atomic_compact};
 
 const STORE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct FileStateFile {
+    #[serde(deserialize_with = "read_version")]
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_hash: Option<String>,
     pub entries: BTreeMap<String, FileStateEntry>,
+}
+
+fn read_version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let version = u32::deserialize(d)?;
+    if version == STORE_VERSION {
+        Ok(version)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "unsupported watch state version {version}"
+        )))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,23 +78,71 @@ impl FileStateEntry {
 #[derive(Debug, Clone)]
 pub struct FileStateStore {
     path: PathBuf,
+    account_hash: Option<String>,
     entries: BTreeMap<String, FileStateEntry>,
 }
 
 impl FileStateStore {
     pub fn load() -> Result<Self> {
         let path = config_dir()?.join("file_state.json");
-        let entries = match std::fs::read(&path) {
-            Ok(bytes) if bytes.is_empty() => BTreeMap::new(),
-            Ok(bytes) => serde_json::from_slice::<FileStateFile>(&bytes)
-                .ok()
-                .filter(|file| file.version == STORE_VERSION)
-                .map(|file| file.entries)
-                .unwrap_or_default(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(e) => return Err(e.into()),
+        let file: FileStateFile = read_json_or_quarantine(&path)?;
+        Ok(Self {
+            path,
+            account_hash: file.account_hash,
+            entries: file.entries,
+        })
+    }
+
+    pub fn switching_accounts(&self, token: &str) -> bool {
+        self.account_hash.is_some() && !self.belongs_to(token)
+    }
+
+    pub fn belongs_to(&self, token: &str) -> bool {
+        self.account_hash == super::watchlist_store::account_hash_for_token(token)
+    }
+
+    pub fn ensure_account(&mut self, token: &str) -> Result<bool> {
+        let next_hash = super::watchlist_store::account_hash_for_token(token);
+        if next_hash.is_none() {
+            // Signing out: clear active watch history and untag the store.
+            let reset = self.account_hash.is_some() || !self.entries.is_empty();
+            if !reset {
+                return Ok(false);
+            }
+            let next = Self {
+                path: self.path.clone(),
+                account_hash: None,
+                entries: BTreeMap::new(),
+            };
+            next.save()?;
+            *self = next;
+            return Ok(true);
+        }
+        if self.account_hash == next_hash {
+            return Ok(false);
+        }
+        if self.account_hash.is_none() {
+            // Upgrading from a pre-account-tagged file_state.json: adopt the
+            // existing local history for the signed-in account instead of wiping it.
+            let next = Self {
+                path: self.path.clone(),
+                account_hash: next_hash,
+                entries: self.entries.clone(),
+            };
+            next.save()?;
+            *self = next;
+            return Ok(false);
+        }
+        // Genuine switch to a different account: start with an empty store so
+        // the previous account's watch history cannot leak into the new one.
+        let next = Self {
+            path: self.path.clone(),
+            account_hash: next_hash,
+            entries: BTreeMap::new(),
         };
-        Ok(Self { path, entries })
+        next.save()?;
+        *self = next;
+        Ok(true)
     }
 
     pub fn path(&self) -> PathBuf {
@@ -129,38 +191,7 @@ impl FileStateStore {
     }
 
     pub fn merge(&mut self, remote: &BTreeMap<String, FileStateEntry>) -> bool {
-        let before = self.entries.clone();
-        let keys = self
-            .entries
-            .keys()
-            .chain(remote.keys())
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        let mut merged = BTreeMap::new();
-        for key in keys {
-            match (self.entries.get(&key), remote.get(&key)) {
-                (Some(local), Some(remote)) => {
-                    merged.insert(
-                        key,
-                        if remote.updated_at >= local.updated_at {
-                            *remote
-                        } else {
-                            *local
-                        },
-                    );
-                }
-                (Some(local), None) => {
-                    merged.insert(key, *local);
-                }
-                (None, Some(remote)) => {
-                    merged.insert(key, *remote);
-                }
-                (None, None) => {}
-            }
-        }
-        let changed = before != merged;
-        self.entries = merged;
-        changed
+        merge_entries(&mut self.entries, remote)
     }
 
     #[allow(dead_code)]
@@ -168,15 +199,51 @@ impl FileStateStore {
         self.entries = entries;
     }
 
-    pub fn save(&self) -> Result<()> {
-        write_atomic(
-            &self.path,
-            &FileStateFile {
+    pub fn account_hash(&self) -> Option<String> {
+        self.account_hash.clone()
+    }
+
+    pub fn save_snapshot(
+        path: &std::path::Path,
+        account_hash: &Option<String>,
+        entries: &BTreeMap<String, FileStateEntry>,
+    ) -> Result<()> {
+        #[derive(Serialize)]
+        struct Snapshot<'a> {
+            version: u32,
+            account_hash: &'a Option<String>,
+            entries: &'a BTreeMap<String, FileStateEntry>,
+        }
+        write_atomic_compact(
+            path,
+            &Snapshot {
                 version: STORE_VERSION,
-                entries: self.entries.clone(),
+                account_hash,
+                entries,
             },
         )
     }
+
+    pub fn save(&self) -> Result<()> {
+        Self::save_snapshot(&self.path, &self.account_hash, &self.entries)
+    }
+}
+
+pub fn merge_entries(
+    local: &mut BTreeMap<String, FileStateEntry>,
+    remote: &BTreeMap<String, FileStateEntry>,
+) -> bool {
+    let mut changed = false;
+    for (id, entry) in remote {
+        if local
+            .get(id)
+            .is_none_or(|current| entry.updated_at > current.updated_at)
+        {
+            local.insert(id.clone(), *entry);
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub fn count_completed(entries: &BTreeMap<String, FileStateEntry>) -> usize {
@@ -206,9 +273,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn switching_accounts_excludes_old_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FileStateStore {
+            path: dir.path().join("state"),
+            account_hash: None,
+            entries: BTreeMap::new(),
+        };
+        store.ensure_account("A").unwrap();
+        store.set_watched(1, true);
+        let mut other = store.entries.clone();
+        other.get_mut("1").unwrap().played = false;
+        assert!(!store.merge(&other));
+        assert!(store.entries["1"].played);
+        assert!(store.ensure_account("B").unwrap());
+        assert!(store.entries.is_empty());
+        assert!(store.belongs_to("B"));
+    }
+
+    #[test]
+    fn legacy_untagged_history_is_preserved_on_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FileStateStore {
+            path: dir.path().join("file_state.json"),
+            account_hash: None,
+            entries: BTreeMap::new(),
+        };
+        store.set_watched(42, true);
+        assert!(!store.ensure_account("A").unwrap());
+        assert!(store.belongs_to("A"));
+        assert!(store.entries["42"].played);
+    }
+    #[test]
     fn merge_prefers_newer_entries() {
         let mut store = FileStateStore {
             path: PathBuf::from("unused"),
+            account_hash: None,
             entries: BTreeMap::from([
                 (
                     "1".to_string(),
@@ -260,6 +360,7 @@ mod tests {
     fn clear_played_preserves_entries() {
         let mut store = FileStateStore {
             path: PathBuf::from("unused"),
+            account_hash: None,
             entries: BTreeMap::from([
                 (
                     "1".to_string(),

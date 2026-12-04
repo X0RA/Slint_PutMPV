@@ -80,6 +80,26 @@ fn expand_path(path: &str) -> Result<PathBuf> {
         .with_context(|| format!("Cannot open {}", path.display()))
 }
 
+/// Hardware decoding plus a generous demuxer cache and reconnects suited to
+/// put.io HTTP streams. `auto-safe` only enables known-good hwdec backends
+/// (VideoToolbox, VA-API, NVDEC, D3D11VA) and falls back to software otherwise.
+const STREAMING_DEFAULTS: &[(&str, &str)] = &[
+    ("hwdec", "auto-safe"),
+    // Render runs with MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 0 so mpv never
+    // sleeps on the Slint UI thread; zeroing video-timing-offset avoids 50 ms
+    // early frame presentation.
+    ("video-timing-offset", "0"),
+    ("cache", "yes"),
+    ("demuxer-max-bytes", "200MiB"),
+    ("demuxer-max-back-bytes", "100MiB"),
+    ("demuxer-readahead-secs", "60"),
+    ("network-timeout", "20"),
+    (
+        "stream-lavf-o",
+        "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
+    ),
+];
+
 pub fn create_mpv(config: &MpvConfig) -> Result<Mpv> {
     // Keep the temporary file alive through initialization, then remove it. It
     // is private to this invocation, so validation cannot race with playback.
@@ -105,6 +125,11 @@ pub fn create_mpv(config: &MpvConfig) -> Result<Mpv> {
         .transpose()?;
     let mpv = Mpv::with_initializer(|init| {
         init.set_option("config", "no")?;
+        // Desktop streaming defaults, applied before the user's mpv.conf so any
+        // option the user sets there still wins.
+        for (name, value) in STREAMING_DEFAULTS {
+            init.set_option(name, *value)?;
+        }
         if let Some(filename) = filename {
             init.load_config(filename)?;
         }
@@ -180,6 +205,25 @@ mod tests {
         assert!(create_mpv(&config).is_err());
         let encoded = serde_json::to_string(&config).unwrap();
         assert_eq!(serde_json::from_str::<MpvConfig>(&encoded).unwrap(), config);
+    }
+
+    #[test]
+    fn streaming_defaults_apply_but_user_config_wins() {
+        let mpv = create_mpv(&MpvConfig::default()).unwrap();
+        assert_eq!(mpv.get_property::<String>("hwdec").unwrap(), "auto-safe");
+        assert_eq!(mpv.get_property::<f64>("network-timeout").unwrap(), 20.0);
+        assert_eq!(
+            mpv.get_property::<f64>("demuxer-readahead-secs").unwrap(),
+            60.0
+        );
+        let mpv = create_mpv(&MpvConfig {
+            mode: ConfigMode::Text,
+            text: "hwdec=no\nnetwork-timeout=5\n".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(mpv.get_property::<String>("hwdec").unwrap(), "no");
+        assert_eq!(mpv.get_property::<f64>("network-timeout").unwrap(), 5.0);
     }
 
     #[test]

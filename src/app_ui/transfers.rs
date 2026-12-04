@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use tokio::runtime::Runtime;
 
-use crate::app_ui::util::{format_size, truncate_id};
+use crate::app_ui::util::format_size;
 use crate::putio;
 use crate::putio::transfers::PutIoTransfer;
 use crate::{AppWindow, TransferItem};
@@ -385,7 +385,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
                 app.set_view(VIEW_FILES);
                 app.invoke_request_refresh();
                 if !is_folder {
-                    app.invoke_files_open_item(truncate_id(id), "file".into());
+                    app.invoke_files_open_item(id.to_string().into(), "file".into());
                 }
                 app.set_transfers_status("".into());
                 return;
@@ -400,10 +400,10 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
                 "Finding download",
                 "Refreshing files from put.io…",
             );
+            let (token, generation) = super::auth::current_token_and_generation(&config);
             let weak = weak.clone();
             let tree = tree.clone();
             let client = client.clone();
-            let token = config.oauth_token();
             let files_store = files_store.clone();
             let locating = locating.clone();
             rt.spawn(async move {
@@ -411,10 +411,17 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
                 let error = match result {
                     Ok(new_tree) => {
                         let found = transfer_destination(&new_tree.root, id).is_some();
-                        if let Err(e) = files_store.write_tree(&new_tree) {
-                            tracing::warn!("Could not cache refreshed files: {e}");
+                        let committed = super::auth::commit_if_current(generation, || {
+                            if let Err(e) = files_store.write_tree(&new_tree) {
+                                tracing::warn!("Could not cache refreshed files: {e}");
+                            }
+                            *tree.write().unwrap() = new_tree;
+                            super::files::invalidate_tree_index();
+                        });
+                        if !committed {
+                            locating.store(false, Ordering::Relaxed);
+                            return;
                         }
-                        *tree.write().unwrap() = new_tree;
                         if found {
                             None
                         } else {

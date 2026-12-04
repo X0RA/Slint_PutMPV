@@ -1,10 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::{config_dir, read_json, write_atomic};
+use super::{config_dir, read_json_or_quarantine, write_atomic};
 use crate::player::settings::SavedSettings;
 
 pub const DEFAULT_PUT_CLIENT_ID: u32 = 8275;
@@ -77,6 +77,25 @@ impl Default for ConfigFile {
     }
 }
 
+/// `config.json` holds the put.io OAuth token and TMDB API keys, so it must not
+/// be readable by other local users.
+fn write_config(path: &Path, cfg: &ConfigFile) -> Result<()> {
+    write_atomic(path, cfg)?;
+    restrict_permissions(path)
+}
+
+#[cfg(unix)]
+fn restrict_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restrict_permissions(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct ConfigStore {
     path: PathBuf,
@@ -100,7 +119,7 @@ impl ConfigStore {
         let mut guard = self.inner.lock().unwrap();
         let mut next = guard.clone();
         next.mpv_config = settings;
-        write_atomic(&self.path, &next)?;
+        write_config(&self.path, &next)?;
         *guard = next;
         Ok(())
     }
@@ -113,30 +132,38 @@ impl ConfigStore {
         let mut guard = self.inner.lock().unwrap();
         let mut next = guard.clone();
         next.player_settings = settings;
-        write_atomic(&self.path, &next)?;
+        write_config(&self.path, &next)?;
         *guard = next;
         Ok(())
     }
 
     pub fn load() -> Result<Self> {
         let path = config_dir()?.join("config.json");
-        let cfg: ConfigFile = match read_json::<ConfigFile>(&path)? {
-            Some(mut c) => {
-                if c.put_client_id == 0 {
-                    c.put_client_id = DEFAULT_PUT_CLIENT_ID;
-                }
-                c
+        let mut cfg: ConfigFile = read_json_or_quarantine(&path)?;
+        if cfg.put_client_id == 0 {
+            cfg.put_client_id = DEFAULT_PUT_CLIENT_ID;
+        }
+        if path.exists() {
+            // Tighten files written by older versions with the default umask.
+            if let Err(err) = restrict_permissions(&path) {
+                tracing::warn!("could not restrict permissions on {}: {err:#}", path.display());
             }
-            None => {
-                let c = ConfigFile::default();
-                write_atomic(&path, &c)?;
-                c
-            }
-        };
+        } else {
+            write_config(&path, &cfg)?;
+        }
         Ok(Self {
             path,
             inner: Mutex::new(cfg),
         })
+    }
+
+    fn update(&self, edit: impl FnOnce(&mut ConfigFile)) -> Result<()> {
+        let mut guard = self.inner.lock().unwrap();
+        let mut next = guard.clone();
+        edit(&mut next);
+        write_config(&self.path, &next)?;
+        *guard = next;
+        Ok(())
     }
 
     pub fn oauth_token(&self) -> String {
@@ -152,18 +179,17 @@ impl ConfigStore {
     }
 
     pub fn set_oauth_token(&self, token: &str) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        guard.oauth_token = token.to_string();
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            guard.oauth_token = token.to_string();
+        })
     }
 
     pub fn clear_oauth_token(&self) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        if guard.oauth_token.is_empty() {
-            return Ok(());
-        }
-        guard.oauth_token.clear();
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            guard.oauth_token.clear();
+            guard.file_state_sync_profile_slug.clear();
+            guard.file_state_sync_profile_name.clear();
+        })
     }
 
     pub fn tmdb_local_key(&self) -> String {
@@ -171,9 +197,9 @@ impl ConfigStore {
     }
 
     pub fn set_tmdb_local_key(&self, key: &str) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        guard.tmdb_api_key = key.to_string();
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            guard.tmdb_api_key = key.to_string();
+        })
     }
 
     pub fn tmdb_putio_key(&self) -> String {
@@ -181,9 +207,9 @@ impl ConfigStore {
     }
 
     pub fn set_tmdb_putio_key(&self, key: &str) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        guard.tmdb_api_key_putio = key.to_string();
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            guard.tmdb_api_key_putio = key.to_string();
+        })
     }
 
     pub fn tmdb_source(&self) -> String {
@@ -197,9 +223,9 @@ impl ConfigStore {
 
     pub fn set_tmdb_source(&self, source: &str) -> Result<()> {
         let source = if source == "putio" { "putio" } else { "local" };
-        let mut guard = self.inner.lock().unwrap();
-        guard.tmdb_api_key_source = source.to_string();
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            guard.tmdb_api_key_source = source.to_string();
+        })
     }
 
     pub fn file_state_sync_profile(&self) -> (String, String) {
@@ -211,17 +237,17 @@ impl ConfigStore {
     }
 
     pub fn set_file_state_sync_profile(&self, slug: &str, name: &str) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        guard.file_state_sync_profile_slug = slug.to_string();
-        guard.file_state_sync_profile_name = name.to_string();
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            guard.file_state_sync_profile_slug = slug.to_string();
+            guard.file_state_sync_profile_name = name.to_string();
+        })
     }
 
     pub fn clear_file_state_sync_profile(&self) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        guard.file_state_sync_profile_slug.clear();
-        guard.file_state_sync_profile_name.clear();
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            guard.file_state_sync_profile_slug.clear();
+            guard.file_state_sync_profile_name.clear();
+        })
     }
 
     pub fn files_mode(&self) -> i32 {
@@ -232,9 +258,9 @@ impl ConfigStore {
     }
 
     pub fn set_files_mode(&self, mode: i32) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        guard.files_mode = if mode == 1 { 1 } else { 0 };
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            guard.files_mode = if mode == 1 { 1 } else { 0 };
+        })
     }
 
     pub fn files_sort(&self) -> i32 {
@@ -246,9 +272,9 @@ impl ConfigStore {
     }
 
     pub fn set_files_sort(&self, sort: i32) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        guard.files_sort = if (1..=3).contains(&sort) { sort } else { 0 };
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            guard.files_sort = if (1..=3).contains(&sort) { sort } else { 0 };
+        })
     }
 
     pub fn files_sort_descending(&self) -> bool {
@@ -256,9 +282,9 @@ impl ConfigStore {
     }
 
     pub fn set_files_sort_descending(&self, descending: bool) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        guard.files_sort_descending = descending;
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            guard.files_sort_descending = descending;
+        })
     }
 
     pub fn auto_metadata_fetch(&self) -> bool {
@@ -266,15 +292,15 @@ impl ConfigStore {
     }
 
     pub fn set_auto_metadata_fetch(&self, enabled: bool) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        guard.auto_metadata_fetch = enabled;
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            guard.auto_metadata_fetch = enabled;
+        })
     }
 
     pub fn reset_to_defaults(&self) -> Result<()> {
-        let mut guard = self.inner.lock().unwrap();
-        *guard = ConfigFile::default();
-        write_atomic(&self.path, &*guard)
+        self.update(|guard| {
+            *guard = ConfigFile::default();
+        })
     }
 
     pub fn watchlist_enabled(&self) -> bool {
@@ -285,7 +311,7 @@ impl ConfigStore {
         let mut guard = self.inner.lock().unwrap();
         let mut updated = guard.clone();
         updated.watchlist_enabled = enabled;
-        write_atomic(&self.path, &updated)?;
+        write_config(&self.path, &updated)?;
         *guard = updated;
         Ok(())
     }
@@ -298,7 +324,7 @@ impl ConfigStore {
         let mut guard = self.inner.lock().unwrap();
         let mut updated = guard.clone();
         updated.show_episode_skip_buttons = enabled;
-        write_atomic(&self.path, &updated)?;
+        write_config(&self.path, &updated)?;
         *guard = updated;
         Ok(())
     }
@@ -308,6 +334,7 @@ impl ConfigStore {
 mod player_settings_tests {
     use super::*;
     use crate::player::settings::{Session, VideoSettings};
+    use crate::storage::read_json;
 
     #[test]
     fn mpv_configuration_persists_both_sources_and_failed_save_keeps_committed_settings() {
@@ -405,5 +432,27 @@ mod player_settings_tests {
         ));
         let _ = std::fs::remove_file(tmp);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod permission_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn config_json_is_written_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::for_test(path.clone());
+        store.set_oauth_token("secret-token").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // A loosened file is tightened again on the next save.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        store.set_tmdb_local_key("tmdb-key").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

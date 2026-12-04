@@ -381,11 +381,7 @@ fn parse_name_inner(name: &str, relative_path: Option<&str>, standardise: bool) 
         .or_else(|| DASH_EP_RE.captures(&work))
     {
         let episode_match = caps.get(1).unwrap();
-        if let Some(m0) = GO_DASH_EP_RE.captures(&work) {
-            title_end = title_end.min(m0.get(0).unwrap().start());
-        } else {
-            title_end = title_end.min(episode_match.start().saturating_sub(1));
-        }
+        title_end = title_end.min(caps.get(0).unwrap().start());
         let episode = episode_match.as_str().parse().unwrap_or(0);
         parsed.season = relative_path.and_then(infer_season_from_path);
         if parsed.season.is_none() && (1900..2100).contains(&episode) {
@@ -422,7 +418,7 @@ fn parse_name_inner(name: &str, relative_path: Option<&str>, standardise: bool) 
         }
     }
 
-    let raw_title = &work[..title_end];
+    let raw_title = &work[..work.floor_char_boundary(title_end)];
     let title_no_brackets = EXCESS_RE.replace_all(raw_title, " ");
     parsed.title = clean_title(&title_no_brackets);
 
@@ -548,6 +544,15 @@ fn is_trailer_or_sample(filename: &str) -> bool {
 mod tests {
     use super::*;
     use crate::putio::types::UnifiedDirectoryTree;
+
+    #[test]
+    fn dash_episode_accepts_unicode_whitespace() {
+        for (name, episode) in [("Show.-\u{3000}01.mkv", 1), ("Show.-\u{00A0}05.mkv", 5)] {
+            let parsed = parse_name(name, true);
+            assert_eq!(parsed.title, "Show");
+            assert_eq!(parsed.episodes, vec![episode]);
+        }
+    }
 
     #[test]
     fn trailing_dash_years_are_movies_without_season_context() {

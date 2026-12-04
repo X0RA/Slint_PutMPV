@@ -2,11 +2,12 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
-use slint::{ComponentHandle, VecModel};
+use slint::{ComponentHandle, Model, VecModel};
 use tokio::runtime::Runtime;
 
 use crate::fileparser;
@@ -24,6 +25,7 @@ use super::Services;
 
 #[derive(Debug, Clone)]
 pub(crate) struct MetadataUiState {
+    cached_rows_for: Option<(Rc<fileparser::ParsedLibrary>, MatchedData)>,
     pub rows: Vec<MetadataRow>,
     pub expanded: std::collections::BTreeSet<i32>,
     pub selected: std::collections::BTreeSet<i32>,
@@ -32,6 +34,7 @@ pub(crate) struct MetadataUiState {
 impl MetadataUiState {
     pub(crate) fn new() -> Self {
         Self {
+            cached_rows_for: None,
             rows: Vec::new(),
             expanded: std::collections::BTreeSet::new(),
             selected: std::collections::BTreeSet::new(),
@@ -139,8 +142,39 @@ pub(crate) struct ShowMetadataMatchOutcome {
     pub errors: Vec<String>,
 }
 
-fn build_metadata_rows(tree: &UnifiedDirectoryTree, matched: &MatchedData) -> Vec<MetadataRow> {
-    let lib = fileparser::parse_directory_tree(&tree.root);
+// The UI and automatic match builder can request the same library independently.
+thread_local! {
+    static PARSED_TREE: RefCell<Option<(u64, Rc<fileparser::ParsedLibrary>)>> = const { RefCell::new(None) };
+}
+
+fn parsed_tree(tree: &UnifiedDirectoryTree) -> Rc<fileparser::ParsedLibrary> {
+    fn hash_node(node: &crate::putio::types::DirectoryNode, hash: &mut DefaultHasher) {
+        node.file.as_ref().map(|f| &f.name).hash(hash);
+        node.files.len().hash(hash);
+        for file in &node.files {
+            (&file.id, &file.name, &file.file_type, &file.size).hash(hash);
+        }
+        node.children.len().hash(hash);
+        for child in &node.children {
+            hash_node(child, hash);
+        }
+    }
+    let mut hash = DefaultHasher::new();
+    hash_node(&tree.root, &mut hash);
+    let fingerprint = hash.finish();
+    PARSED_TREE.with_borrow_mut(|entry| {
+        if let Some((previous, library)) = entry {
+            if *previous == fingerprint {
+                return library.clone();
+            }
+        }
+        let library = Rc::new(fileparser::parse_directory_tree(&tree.root));
+        *entry = Some((fingerprint, library.clone()));
+        library
+    })
+}
+
+fn build_metadata_rows(lib: &fileparser::ParsedLibrary, matched: &MatchedData) -> Vec<MetadataRow> {
     let mut rows = Vec::new();
     for show in lib.shows.values() {
         let show_id = stable_i32_id(&format!("show:{}", show.key));
@@ -214,13 +248,13 @@ fn build_metadata_rows(tree: &UnifiedDirectoryTree, matched: &MatchedData) -> Ve
             }
         }
     }
-    for movie in lib.movies {
+    for movie in &lib.movies {
         let movie_matched = matched.movies.contains_key(&movie.file_id);
         rows.push(MetadataRow {
             id: stable_i32_id(&format!("movie:{}", movie.file_id)),
             parent_id: -1,
             kind: MetadataRowKind::Movie,
-            file_id: movie.file_id,
+            file_id: movie.file_id.clone(),
             title: movie.title.clone(),
             subtitle: if movie.year > 0 {
                 format!("{} · {}", movie.year, movie.relative_path)
@@ -234,8 +268,8 @@ fn build_metadata_rows(tree: &UnifiedDirectoryTree, matched: &MatchedData) -> Ve
             } else {
                 movie.quality.clone()
             },
-            filename: movie.filename,
-            relative_path: movie.relative_path,
+            filename: movie.filename.clone(),
+            relative_path: movie.relative_path.clone(),
             season: 0,
             episode: 0,
             year: movie.year,
@@ -260,7 +294,7 @@ fn row_matches_query(row: &MetadataRow, query: &str) -> bool {
 pub(crate) fn metadata_fetch_candidates(state: &MetadataUiState) -> Vec<MetadataFetchCandidate> {
     let mut episodes_by_show = HashMap::<i32, Vec<EpisodeRefByFileID>>::new();
     for row in &state.rows {
-        if matches!(row.kind, MetadataRowKind::Episode) {
+        if matches!(row.kind, MetadataRowKind::Episode) && state.selected.contains(&row.parent_id) {
             episodes_by_show
                 .entry(row.parent_id)
                 .or_default()
@@ -305,7 +339,7 @@ pub(crate) fn build_unmatched_candidates_from_tree(
     tree: &UnifiedDirectoryTree,
     matched: &MatchedData,
 ) -> Vec<MetadataFetchCandidate> {
-    let lib = fileparser::parse_directory_tree(&tree.root);
+    let lib = parsed_tree(tree);
     let mut existing_ids = std::collections::HashSet::<String>::new();
     collect_tree_file_ids(&tree.root, &mut existing_ids);
 
@@ -541,60 +575,113 @@ pub(crate) async fn fetch_metadata_candidates(
     tmdb_api: Arc<metadata::TMDBAPI>,
     tvmaze_api: Arc<metadata::TVMazeAPI>,
 ) -> MetadataFetchSummary {
-    let mut summary = MetadataFetchSummary {
-        total: candidates.len(),
-        ..MetadataFetchSummary::default()
-    };
+    fetch_candidates_with_progress(candidates, metadata_api, tmdb_api, tvmaze_api, |_, _| {}).await
+}
 
-    for candidate in candidates {
-        match candidate {
-            MetadataFetchCandidate::Movie {
-                file_id,
-                title,
-                year,
-            } => {
-                let query = if year > 0 {
-                    format!("{title} {year}")
-                } else {
-                    title.clone()
-                };
-                match tmdb_api.search_movie(&query, 1).await {
-                    Ok(results) => {
-                        if let Some(result) = results.first() {
-                            if !matches!(metadata_api.seed_movies(&[result.id]).await, Ok(1)) {
-                                summary
-                                    .errors
-                                    .push(format!("{title}: could not fetch movie details"));
-                                continue;
-                            }
-                            let item = MatchItemByFileID {
-                                file_id,
-                                kind: "movie".to_string(),
-                                tmdb_id: result.id,
-                                source: "tmdb".to_string(),
-                            };
-                            metadata_api.refresh_imdb_movie_ratings(&[result.id]).await;
-                            match metadata_api.bulk_store_matches_by_file_id(&[item]) {
-                                Ok(()) => summary.matched_movies += 1,
-                                Err(e) => summary.errors.push(format!("{title}: {e}")),
-                            }
-                        } else {
-                            summary.misses += 1;
+async fn fetch_candidates_with_progress(
+    candidates: Vec<MetadataFetchCandidate>,
+    metadata_api: Arc<metadata::MetadataAPI>,
+    tmdb_api: Arc<metadata::TMDBAPI>,
+    tvmaze_api: Arc<metadata::TVMazeAPI>,
+    mut progress: impl FnMut(usize, usize),
+) -> MetadataFetchSummary {
+    let total = candidates.len();
+    let mut summary = MetadataFetchSummary {
+        total,
+        ..Default::default()
+    };
+    let mut candidates = candidates.into_iter().enumerate();
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut completed = 0;
+    let mut errors = Vec::new();
+    loop {
+        while tasks.len() < 5 {
+            let Some((index, candidate)) = candidates.next() else {
+                break;
+            };
+            let metadata_api = metadata_api.clone();
+            let tmdb_api = tmdb_api.clone();
+            let tvmaze_api = tvmaze_api.clone();
+            tasks.spawn(async move {
+                (
+                    index,
+                    fetch_candidate(candidate, metadata_api, tmdb_api, tvmaze_api).await,
+                )
+            });
+        }
+        let Some(result) = tasks.join_next().await else {
+            break;
+        };
+        match result {
+            Ok((index, part)) => {
+                summary.matched_movies += part.matched_movies;
+                summary.matched_episodes += part.matched_episodes;
+                summary.misses += part.misses;
+                errors.extend(part.errors.into_iter().map(|error| (index, error)));
+            }
+            Err(error) => errors.push((usize::MAX, error.to_string())),
+        }
+        completed += 1;
+        progress(completed, total);
+    }
+    errors.sort_by_key(|(index, _)| *index);
+    summary.errors = errors.into_iter().map(|(_, error)| error).collect();
+    summary
+}
+
+async fn fetch_candidate(
+    candidate: MetadataFetchCandidate,
+    metadata_api: Arc<metadata::MetadataAPI>,
+    tmdb_api: Arc<metadata::TMDBAPI>,
+    tvmaze_api: Arc<metadata::TVMazeAPI>,
+) -> MetadataFetchSummary {
+    let mut summary = MetadataFetchSummary::default();
+    match candidate {
+        MetadataFetchCandidate::Movie {
+            file_id,
+            title,
+            year,
+        } => {
+            let query = if year > 0 {
+                format!("{title} {year}")
+            } else {
+                title.clone()
+            };
+            match tmdb_api.search_movie(&query, 1).await {
+                Ok(results) => {
+                    if let Some(result) = results.first() {
+                        if !matches!(metadata_api.seed_movies(&[result.id]).await, Ok(1)) {
+                            summary
+                                .errors
+                                .push(format!("{title}: could not fetch movie details"));
+                            return summary;
                         }
+                        let item = MatchItemByFileID {
+                            file_id,
+                            kind: "movie".to_string(),
+                            tmdb_id: result.id,
+                            source: "tmdb".to_string(),
+                        };
+                        metadata_api.refresh_imdb_movie_ratings(&[result.id]).await;
+                        match metadata_api.bulk_store_matches_by_file_id(&[item]) {
+                            Ok(()) => summary.matched_movies += 1,
+                            Err(e) => summary.errors.push(format!("{title}: {e}")),
+                        }
+                    } else {
+                        summary.misses += 1;
                     }
-                    Err(e) => summary.errors.push(format!("{title}: {e}")),
                 }
+                Err(e) => summary.errors.push(format!("{title}: {e}")),
             }
-            MetadataFetchCandidate::Show { title, episodes } => {
-                let outcome =
-                    match_show_metadata(&title, &episodes, &metadata_api, &tmdb_api, &tvmaze_api)
-                        .await;
-                summary.matched_episodes += outcome.matched_episodes;
-                if outcome.missed {
-                    summary.misses += 1;
-                }
-                summary.errors.extend(outcome.errors);
+        }
+        MetadataFetchCandidate::Show { title, episodes } => {
+            let outcome =
+                match_show_metadata(&title, &episodes, &metadata_api, &tmdb_api, &tvmaze_api).await;
+            summary.matched_episodes += outcome.matched_episodes;
+            if outcome.missed {
+                summary.misses += 1;
             }
+            summary.errors.extend(outcome.errors);
         }
     }
 
@@ -608,17 +695,24 @@ pub(crate) fn refresh_metadata_ui(
     tree: &Arc<RwLock<UnifiedDirectoryTree>>,
     matched_store: &Arc<MatchedStore>,
 ) {
-    let rebuilt = {
-        let tree = tree.read().unwrap();
-        let matched = matched_store.get_matched_snapshot().unwrap_or_default();
-        build_metadata_rows(&tree, &matched)
-    };
+    let library = parsed_tree(&tree.read().unwrap());
+    let matched = matched_store.get_matched_snapshot().unwrap_or_default();
     {
-        let valid_ids: std::collections::BTreeSet<_> = rebuilt.iter().map(|row| row.id).collect();
         let mut state = state.borrow_mut();
-        state.selected.retain(|id| valid_ids.contains(id));
-        state.expanded.retain(|id| valid_ids.contains(id));
-        state.rows = rebuilt;
+        let up_to_date = state
+            .cached_rows_for
+            .as_ref()
+            .is_some_and(|(previous, matches)| {
+                Rc::ptr_eq(previous, &library) && matches == &matched
+            });
+        if !up_to_date {
+            let rebuilt = build_metadata_rows(&library, &matched);
+            let valid_ids: BTreeSet<_> = rebuilt.iter().map(|row| row.id).collect();
+            state.selected.retain(|id| valid_ids.contains(id));
+            state.expanded.retain(|id| valid_ids.contains(id));
+            state.rows = rebuilt;
+            state.cached_rows_for = Some((library, matched));
+        }
     }
     let query = app.get_metadata_query().to_string().to_lowercase();
     let filter = app.get_metadata_filter();
@@ -661,26 +755,7 @@ pub(crate) fn refresh_metadata_ui(
                 unmatched += 1;
             }
         }
-        let media_type = match row.kind {
-            MetadataRowKind::Show => "TV",
-            MetadataRowKind::Episode => "Episode",
-            MetadataRowKind::Movie => "Movie",
-        };
-        items.push(MetadataItem {
-            id: row.id,
-            parent_id: row.parent_id,
-            media_type: media_type.into(),
-            title: row.title.as_str().into(),
-            subtitle: row.subtitle.as_str().into(),
-            badge: row.badge.as_str().into(),
-            filename: row.filename.as_str().into(),
-            relative_path: row.relative_path.as_str().into(),
-            season: row.season,
-            episode: row.episode,
-            matched: row.matched,
-            expanded: state_ref.expanded.contains(&row.id),
-            selected: state_ref.selected.contains(&row.id),
-        });
+        items.push(metadata_item(row, &state_ref));
     }
     model.set_vec(items);
     app.set_metadata_total_count(total);
@@ -690,12 +765,35 @@ pub(crate) fn refresh_metadata_ui(
     app.set_metadata_selected_count(state_ref.selected.len() as i32);
 }
 
+fn metadata_item(row: &MetadataRow, state_ref: &MetadataUiState) -> MetadataItem {
+    let media_type = match row.kind {
+        MetadataRowKind::Show => "TV",
+        MetadataRowKind::Episode => "Episode",
+        MetadataRowKind::Movie => "Movie",
+    };
+    MetadataItem {
+        id: row.id,
+        parent_id: row.parent_id,
+        media_type: media_type.into(),
+        title: row.title.as_str().into(),
+        subtitle: row.subtitle.as_str().into(),
+        badge: row.badge.as_str().into(),
+        filename: row.filename.as_str().into(),
+        relative_path: row.relative_path.as_str().into(),
+        season: row.season,
+        episode: row.episode,
+        matched: row.matched,
+        expanded: state_ref.expanded.contains(&row.id),
+        selected: state_ref.selected.contains(&row.id),
+    }
+}
+
 pub(crate) fn install(
     app: &AppWindow,
     metadata_refresh: std::rc::Rc<dyn Fn()>,
     services: &Services,
     state: &UiState,
-    _models: &crate::app_ui::models::UiModels,
+    models: &crate::app_ui::models::UiModels,
     rt: &Arc<Runtime>,
 ) {
     let weak = app.as_weak();
@@ -710,52 +808,93 @@ pub(crate) fn install(
 
     app.on_metadata_toggle_item({
         let metadata_state = metadata_state.clone();
-        let refresh = metadata_refresh.clone();
+        let model = models.metadata.clone();
+        let weak = weak.clone();
         move |id| {
             let mut state = metadata_state.borrow_mut();
-            if !state.selected.insert(id) {
+            let selected = state.selected.insert(id);
+            if !selected {
                 state.selected.remove(&id);
             }
-            drop(state);
-            refresh();
+            if let Some((index, mut item)) = model.iter().enumerate().find(|(_, row)| row.id == id)
+            {
+                item.selected = selected;
+                model.set_row_data(index, item);
+            }
+            if let Some(app) = weak.upgrade() {
+                app.set_metadata_selected_count(state.selected.len() as i32);
+            }
         }
     });
     app.on_metadata_toggle_expand({
         let metadata_state = metadata_state.clone();
-        let refresh = metadata_refresh.clone();
+        let weak = weak.clone();
+        let model = models.metadata.clone();
         move |id| {
+            let Some(app) = weak.upgrade() else { return };
+            let Some((index, mut item)) = model.iter().enumerate().find(|(_, row)| row.id == id)
+            else {
+                return;
+            };
             let mut state = metadata_state.borrow_mut();
-            if !state.expanded.insert(id) {
+            item.expanded = state.expanded.insert(id);
+            if item.expanded {
+                let query = app.get_metadata_query().to_string().to_lowercase();
+                let children = state.rows.iter().filter(|row| {
+                    row.parent_id == id
+                        && matches!(row.kind, MetadataRowKind::Episode)
+                        && !(app.get_metadata_hide_matched() && row.matched)
+                        && row_matches_query(row, &query)
+                });
+                for (offset, row) in children.enumerate() {
+                    model.insert(index + 1 + offset, metadata_item(row, &state));
+                }
+            } else {
                 state.expanded.remove(&id);
+                while model
+                    .row_data(index + 1)
+                    .is_some_and(|row| row.parent_id == id)
+                {
+                    model.remove(index + 1);
+                }
             }
-            drop(state);
-            refresh();
+            model.set_row_data(index, item);
         }
     });
-    app.on_metadata_select_unmatched({
+    let update_selection = {
         let metadata_state = metadata_state.clone();
-        let refresh = metadata_refresh.clone();
-        move || {
+        let model = models.metadata.clone();
+        let weak = weak.clone();
+        move |select: bool| {
             let mut state = metadata_state.borrow_mut();
-            let ids = state
-                .rows
-                .iter()
-                .filter(|row| !matches!(row.kind, MetadataRowKind::Episode))
-                .map(|row| row.id)
-                .collect::<Vec<_>>();
-            state.selected.extend(ids);
-            drop(state);
-            refresh();
+            if select {
+                let ids = state
+                    .rows
+                    .iter()
+                    .filter(|row| !matches!(row.kind, MetadataRowKind::Episode))
+                    .map(|row| row.id)
+                    .collect::<Vec<_>>();
+                state.selected.extend(ids);
+            } else {
+                state.selected.clear();
+            }
+            for (index, mut item) in model.iter().enumerate() {
+                let selected = state.selected.contains(&item.id);
+                if selected != item.selected {
+                    item.selected = selected;
+                    model.set_row_data(index, item);
+                }
+            }
+            if let Some(app) = weak.upgrade() {
+                app.set_metadata_selected_count(state.selected.len() as i32);
+            }
         }
+    };
+    app.on_metadata_select_unmatched({
+        let update_selection = update_selection.clone();
+        move || update_selection(true)
     });
-    app.on_metadata_clear_selection({
-        let metadata_state = metadata_state.clone();
-        let refresh = metadata_refresh.clone();
-        move || {
-            metadata_state.borrow_mut().selected.clear();
-            refresh();
-        }
-    });
+    app.on_metadata_clear_selection(move || update_selection(false));
     app.on_metadata_fetch({
         let weak = weak.clone();
         let metadata_state = metadata_state.clone();
@@ -793,8 +932,21 @@ pub(crate) fn install(
             let tmdb_api = tmdb_api.clone();
             let tvmaze_api = tvmaze_api.clone();
             rt.spawn(async move {
-                let summary =
-                    fetch_metadata_candidates(candidates, metadata_api, tmdb_api, tvmaze_api).await;
+                let summary = fetch_candidates_with_progress(
+                    candidates,
+                    metadata_api,
+                    tmdb_api,
+                    tvmaze_api,
+                    |completed, total| {
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            app.set_metadata_status(
+                                format!("Fetched metadata for {completed} of {total} items...")
+                                    .into(),
+                            );
+                        });
+                    },
+                )
+                .await;
                 let message = summary.metadata_status();
 
                 let _ = weak.upgrade_in_event_loop(move |app| {
@@ -913,8 +1065,21 @@ pub(crate) fn install(
             let tmdb_api = tmdb_api.clone();
             let tvmaze_api = tvmaze_api.clone();
             rt.spawn(async move {
-                let summary =
-                    fetch_metadata_candidates(candidates, metadata_api, tmdb_api, tvmaze_api).await;
+                let summary = fetch_candidates_with_progress(
+                    candidates,
+                    metadata_api,
+                    tmdb_api,
+                    tvmaze_api,
+                    |completed, total| {
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            app.set_metadata_status(
+                                format!("Fetched metadata for {completed} of {total} items...")
+                                    .into(),
+                            );
+                        });
+                    },
+                )
+                .await;
                 let message = format!(
                     "Automatic metadata fetch complete. {}",
                     summary.metadata_status()
@@ -955,6 +1120,27 @@ pub(crate) fn install(
 mod tests {
     use super::*;
     use crate::putio::types::{DirectoryNode, PutIoFile};
+
+    #[test]
+    fn parsed_tree_reuses_equivalent_input_and_invalidates_on_nested_rename() {
+        let mut tree = UnifiedDirectoryTree::default();
+        tree.root.children.push(DirectoryNode {
+            files: vec![PutIoFile {
+                id: 1,
+                name: "Film.mkv".into(),
+                file_type: "VIDEO".into(),
+                size: 100 * 1024 * 1024,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let first = parsed_tree(&tree);
+        assert!(Rc::ptr_eq(&first, &parsed_tree(&tree.clone())));
+        tree.root.children[0].files[0].name = "Renamed.mkv".into();
+        let renamed = parsed_tree(&tree);
+        assert!(!Rc::ptr_eq(&first, &renamed));
+        assert_eq!(renamed.movies[0].filename, "Renamed.mkv");
+    }
 
     #[test]
     fn explicit_seasons_are_not_candidates_for_absolute_remapping() {

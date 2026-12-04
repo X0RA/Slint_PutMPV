@@ -1,6 +1,11 @@
 use std::{
+    cell::RefCell,
     rc::Rc,
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, RwLock,
+    },
+    time::{Duration, Instant},
 };
 
 use i_slint_backend_winit::WinitWindowAccessor;
@@ -21,8 +26,9 @@ use crate::sync::watch_session::WatchSyncService;
 use crate::{AppWindow, PlayerPlaylistItem, PlayerTrack};
 
 use super::media_controls::{MediaCommand, MediaControlsWrapper};
+use super::mpv_nodes;
 use super::sleep_inhibitor::SleepInhibitor;
-use super::{PlayerEngine, PlayerRenderer};
+use super::{NativeDisplay, PlayerEngine, PlayerRenderer};
 
 #[path = "context.rs"]
 mod context;
@@ -62,10 +68,35 @@ struct PlayerPlaybackState {
     fallback_url: Option<String>,
     last_subtitle_track: Option<SharedString>,
     current_scope: Option<TrackScope>,
+    /// `resolve_item_context` finished (or failed) for the current item.
+    context_ready: bool,
+    /// Resume position passed to mpv's `loadfile` for the current item.
+    start_position: Option<f64>,
+    /// Track metadata from the last `track-list` read, so recording a user's
+    /// track choice never has to query mpv synchronously on the UI thread.
+    subtitle_meta: Vec<TrackMetadata>,
+    audio_meta: Vec<TrackMetadata>,
     track_selection_rev: u64,
     queue: Vec<PlaybackQueueItem>,
     current_index: Option<usize>,
+    /// Next-episode stream URL prefetched near the end of the current item:
+    /// `(file_id, token, resolved_url, fetched_at)`.
+    prefetched_url: Option<(u64, String, String, Instant)>,
+    /// `file_id` of the next episode whose prefetch has already been kicked off.
+    prefetch_started_for: Option<u64>,
 }
+
+const PREFETCH_URL_TTL: Duration = Duration::from_secs(600);
+const PREFETCH_BEFORE_END_SECS: f64 = 180.0;
+const INITIAL_PULL_PLAYBACK_WAIT: Duration = Duration::from_secs(10);
+
+/// Signalled (with the playback-state mutex) when an item's context resolves.
+static CONTEXT_READY: Condvar = Condvar::new();
+/// How long `FileLoaded` waits for the track-preference context before
+/// restoring tracks with a file-only scope.
+const CONTEXT_WAIT: Duration = Duration::from_millis(1500);
+/// Library views skipped a refresh while the player was in front.
+static WATCH_VIEWS_STALE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug)]
 pub struct PlaybackQueueItem {
@@ -174,6 +205,34 @@ impl EmbeddedPlayer {
         player
     }
 
+    /// Stop playback and release session resources (for window close). The
+    /// watch position is checkpointed before mpv unloads the file.
+    pub fn stop(&self) {
+        let was_active = {
+            let mut state = self.playback_state.lock().unwrap();
+            let was_active = state.active;
+            state.active = false;
+            state.queue.clear();
+            state.current_index = None;
+            state.subtitles.reset();
+            state.segments.reset();
+            was_active
+        };
+        CONTEXT_READY.notify_all();
+        if was_active {
+            self.watch_sync.on_session_end();
+        }
+        if let Some(engine) = self.engine.as_ref() {
+            if let Err(e) = engine.stop() {
+                warn!("could not stop embedded mpv playback: {e}");
+            }
+        }
+        if let Some(mc) = self.media_controls.as_ref() {
+            mc.lock().unwrap().release();
+        }
+        self.sleep_inhibitor.lock().unwrap().release();
+    }
+
     pub fn flush_settings(&self) {
         if let Err(error) = self.settings.flush() {
             warn!("could not flush player settings: {error:#}");
@@ -242,6 +301,7 @@ impl EmbeddedPlayer {
                 state.subtitles.reset();
                 state.segments.reset();
             }
+            CONTEXT_READY.notify_all();
             watch_sync.on_session_end();
             if let Some(engine) = engine.as_ref() {
                 if let Err(e) = engine.stop() {
@@ -258,6 +318,9 @@ impl EmbeddedPlayer {
                 state.tried_fallback = false;
                 state.fallback_url = None;
                 state.current_scope = None;
+                state.start_position = None;
+                state.subtitle_meta.clear();
+                state.audio_meta.clear();
                 state.queue.clear();
                 state.current_index = None;
             }
@@ -274,7 +337,11 @@ impl EmbeddedPlayer {
                 let _ = app
                     .window()
                     .with_winit_window(|w| w.set_cursor_visible(true));
-                // refresh fires from the MPV EndFile handler once stop() lands.
+                // The EndFile handler refreshes again once stop() lands; this
+                // catches refreshes skipped while the player was in front.
+                if WATCH_VIEWS_STALE.swap(false, Ordering::AcqRel) {
+                    refresh_watch_state_views(&app);
+                }
             }
         });
     }
@@ -329,9 +396,32 @@ mod anime4k_smoke;
 #[path = "enhancements_smoke.rs"]
 mod enhancements_smoke;
 
+#[cfg(target_os = "linux")]
+fn native_display(app: &AppWindow) -> NativeDisplay {
+    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    let handle = app.window().window_handle();
+    let Ok(display) = handle.display_handle() else {
+        return NativeDisplay::None;
+    };
+    match display.as_raw() {
+        RawDisplayHandle::Wayland(h) => NativeDisplay::Wayland(h.display.as_ptr()),
+        RawDisplayHandle::Xlib(h) => h
+            .display
+            .map(|d| NativeDisplay::X11(d.as_ptr()))
+            .unwrap_or_default(),
+        _ => NativeDisplay::None,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn native_display(_app: &AppWindow) -> NativeDisplay {
+    NativeDisplay::None
+}
+
 fn register_renderer(app: &AppWindow, engine: Arc<PlayerEngine>, player_view: i32) {
     let weak = app.as_weak();
     let mut renderer: Option<PlayerRenderer> = None;
+    let mut render_failing = false;
     let notifier = app
         .window()
         .set_rendering_notifier(move |state, graphics_api| match state {
@@ -352,12 +442,29 @@ fn register_renderer(app: &AppWindow, engine: Arc<PlayerEngine>, player_view: i3
                     glow::Context::from_loader_function_cstr(|name| get_proc_address(name))
                 };
                 let was_blocked = engine.anime4k_blocked();
-                match PlayerRenderer::new(&engine, gl, get_proc_address) {
+                // The native display lets mpv import VA-API surfaces through EGL
+                // (zero-copy hwdec) on Linux; it is a no-op elsewhere.
+                let display = weak
+                    .upgrade()
+                    .map(|app| native_display(&app))
+                    .unwrap_or_default();
+                match PlayerRenderer::with_display(&engine, gl, get_proc_address, display) {
                     Ok(mut player_renderer) => {
                         let redraw_weak = weak.clone();
+                        let frame_pending = Arc::new(AtomicBool::new(false));
                         player_renderer.set_update_callback(move || {
-                            let _ = redraw_weak
-                                .upgrade_in_event_loop(|app| app.window().request_redraw());
+                            // Coalesce mpv wakeups: queue at most one UI-thread
+                            // task until it has run and requested a redraw.
+                            if frame_pending.swap(true, Ordering::AcqRel) {
+                                return;
+                            }
+                            let frame_pending = frame_pending.clone();
+                            let _ = redraw_weak.upgrade_in_event_loop(move |app| {
+                                frame_pending.store(false, Ordering::Release);
+                                if app.get_view() == player_view {
+                                    app.window().request_redraw();
+                                }
+                            });
                         });
                         renderer = Some(player_renderer);
                         if was_blocked || engine.anime4k_blocked() {
@@ -379,15 +486,32 @@ fn register_renderer(app: &AppWindow, engine: Arc<PlayerEngine>, player_view: i3
                 }
                 let width = app.get_player_texture_width().max(1.0) as u32;
                 let height = app.get_player_texture_height().max(1.0) as u32;
-                match renderer.render(width, height) {
-                    Ok(Some(texture)) => app.set_player_texture(texture),
-                    Ok(None) => {}
-                    Err(e) => warn!("embedded mpv render failed: {e}"),
+                // Only runs mpv (and any shaders) for a new frame or a resize;
+                // UI-only repaints reuse the texture Slint already holds.
+                match renderer.render_frame(width, height, false) {
+                    Ok(image) => {
+                        render_failing = false;
+                        if let Some(texture) = image {
+                            app.set_player_texture(texture);
+                        }
+                    }
+                    Err(e) => {
+                        // Retried on the next frame; log once per failure streak.
+                        if !std::mem::replace(&mut render_failing, true) {
+                            warn!("embedded mpv render failed: {e}");
+                        }
+                    }
                 }
             }
             slint::RenderingState::RenderingTeardown => {
                 #[cfg(target_os = "linux")]
                 super::wayland_inhibitor::on_surface_teardown();
+                // Never let Slint hold the ID of a texture we are about to delete.
+                if renderer.is_some() {
+                    if let Some(app) = weak.upgrade() {
+                        app.set_player_texture(slint::Image::default());
+                    }
+                }
                 renderer = None;
             }
             _ => {}
@@ -419,61 +543,104 @@ fn register_events(
                 warn!("could not observe embedded player properties: {e}");
             }
             let weak = app.as_weak();
-            std::thread::spawn(move || loop {
-                match event_client.wait_event(1.0) {
-                    Some(Ok(Event::LogMessage {
-                        prefix,
-                        level,
-                        text,
-                        ..
-                    })) => {
-                        if super::anime4k::shader_error(prefix, level, text) {
-                            let message = text.to_owned();
-                            let _ = weak.upgrade_in_event_loop(move |app| {
-                                app.invoke_player_shader_error(message.into());
-                            });
-                        }
-                    }
-                    Some(Ok(Event::EndFile(reason))) => {
-                        if reason == mpv_end_file_reason::Eof {
-                            watch_sync.on_eof();
-                            let _ = weak.upgrade_in_event_loop(|app| {
-                                refresh_watch_state_views(&app);
-                            });
-                            let next = {
-                                let state = playback_state.lock().unwrap();
-                                let next_index = state.current_index.map(|idx| idx + 1);
-                                next_index.and_then(|idx| {
-                                    state.queue.get(idx).cloned().map(|item| (idx, item))
-                                })
-                            };
-                            if let Some((idx, item)) = next {
-                                let _ = weak.upgrade_in_event_loop({
-                                    let engine = engine.clone();
-                                    let playback_state = playback_state.clone();
-                                    let client = client.clone();
-                                    let config = config.clone();
-                                    let rt = rt.clone();
-                                    let watch_sync = watch_sync.clone();
-                                    let metadata_stores = metadata_stores.clone();
-                                    move |app| {
-                                        start_queue_item(
-                                            &app,
-                                            engine,
-                                            playback_state,
-                                            client,
-                                            config,
-                                            rt,
-                                            watch_sync,
-                                            metadata_stores,
-                                            player_view,
-                                            item,
-                                            idx,
-                                        );
-                                    }
+            std::thread::spawn(move || {
+                let mut throttle = UiThrottle::default();
+                let mut last_liveness = Instant::now();
+                loop {
+                    let event = event_client.wait_event(1.0);
+                    let idle = event.is_none();
+                    match event {
+                        Some(Ok(Event::Shutdown)) => break,
+                        Some(Ok(Event::LogMessage {
+                            prefix,
+                            level,
+                            text,
+                            ..
+                        })) => {
+                            if super::anime4k::shader_error(prefix, level, text) {
+                                let message = text.to_owned();
+                                let _ = weak.upgrade_in_event_loop(move |app| {
+                                    app.invoke_player_shader_error(message.into());
                                 });
+                            }
+                        }
+                        Some(Ok(Event::EndFile(reason))) => {
+                            // False while a replacement file is opening: the old
+                            // session was already ended by `start_queue_item`.
+                            let (current_file, eof_epoch) = {
+                                let state = playback_state.lock().unwrap();
+                                (state.subtitles.ready, state.subtitles.epoch)
+                            };
+                            if !current_file {
+                                // Ignore stale EndFile events from a superseded item so
+                                // they cannot advance or tear down the opening replacement.
+                                continue;
+                            }
+                            if reason == mpv_end_file_reason::Eof {
+                                watch_sync.on_eof();
+                                let _ = weak.upgrade_in_event_loop(|app| {
+                                    refresh_watch_state_views(&app);
+                                });
+                                let next = {
+                                    let state = playback_state.lock().unwrap();
+                                    let next_index = state.current_index.map(|idx| idx + 1);
+                                    next_index.and_then(|idx| {
+                                        state.queue.get(idx).cloned().map(|item| (idx, item))
+                                    })
+                                };
+                                if let Some((idx, item)) = next {
+                                    let _ = weak.upgrade_in_event_loop({
+                                        let engine = engine.clone();
+                                        let playback_state = playback_state.clone();
+                                        let client = client.clone();
+                                        let config = config.clone();
+                                        let rt = rt.clone();
+                                        let watch_sync = watch_sync.clone();
+                                        let metadata_stores = metadata_stores.clone();
+                                        move |app| {
+                                            // The player may have been closed, or another
+                                            // item picked, since EOF was observed.
+                                            {
+                                                let state = playback_state.lock().unwrap();
+                                                let still_next = state.active
+                                                    && state.subtitles.epoch == eof_epoch
+                                                    && state.current_index.map(|i| i + 1)
+                                                        == Some(idx)
+                                                    && state.queue.get(idx).map(|i| i.file_id)
+                                                        == Some(item.file_id);
+                                                if !still_next {
+                                                    return;
+                                                }
+                                            }
+                                            start_queue_item(
+                                                &app,
+                                                engine,
+                                                playback_state,
+                                                client,
+                                                config,
+                                                rt,
+                                                watch_sync,
+                                                metadata_stores,
+                                                player_view,
+                                                item,
+                                                idx,
+                                            );
+                                        }
+                                    });
+                                } else {
+                                    subtitles::ended(&playback_state, &weak);
+                                    if let Some(mc) = media_controls.clone() {
+                                        let _ = weak.upgrade_in_event_loop(move |_| {
+                                            mc.lock().unwrap().release()
+                                        });
+                                    }
+                                    sleep_inhibitor.lock().unwrap().release();
+                                }
                             } else {
-                                playback_state.lock().unwrap().active = false;
+                                watch_sync.on_session_end();
+                                let _ = weak.upgrade_in_event_loop(|app| {
+                                    refresh_watch_state_views(&app);
+                                });
                                 subtitles::ended(&playback_state, &weak);
                                 if let Some(mc) = media_controls.clone() {
                                     let _ = weak.upgrade_in_event_loop(move |_| {
@@ -482,95 +649,113 @@ fn register_events(
                                 }
                                 sleep_inhibitor.lock().unwrap().release();
                             }
-                        } else {
-                            watch_sync.on_session_end();
-                            let _ = weak.upgrade_in_event_loop(|app| {
-                                refresh_watch_state_views(&app);
-                            });
-                            subtitles::ended(&playback_state, &weak);
-                            if let Some(mc) = media_controls.clone() {
-                                let _ = weak
-                                    .upgrade_in_event_loop(move |_| mc.lock().unwrap().release());
-                            }
-                            sleep_inhibitor.lock().unwrap().release();
                         }
-                    }
-                    Some(Ok(Event::FileLoaded)) => {
-                        let duration = get_f64(&event_client, "duration").unwrap_or(0.0);
-                        let path = get_string(&event_client, "path");
-                        let (resume, subtitle_epoch, start_track_rev, current_item, current_scope) = {
-                            let mut state = playback_state.lock().unwrap();
-                            // A previous file can finish opening after the queue selection changes.
-                            if path.is_none()
-                                || (path != state.subtitles.original_url
-                                    && path != state.fallback_url)
-                                || state.current_index.is_none()
-                            {
-                                continue;
-                            }
-                            state.active = state.current_index.is_some();
-                            state.subtitles.ready = state.active;
-                            let current_item = state
-                                .current_index
-                                .and_then(|idx| state.queue.get(idx))
-                                .cloned();
-                            let resume = current_item
-                                .as_ref()
-                                .and_then(|item| watch_sync.start_session(item.file_id, duration));
-                            let scope = state.current_scope.clone().or_else(|| {
-                                current_item.as_ref().map(|item| TrackScope {
-                                    file_id: item.file_id,
-                                    ..Default::default()
-                                })
-                            });
-                            (
+                        Some(Ok(Event::FileLoaded)) => {
+                            let duration = get_f64(&event_client, "duration").unwrap_or(0.0);
+                            let path = get_string(&event_client, "path");
+                            let (
                                 resume,
-                                state.subtitles.epoch,
-                                state.track_selection_rev,
+                                subtitle_epoch,
+                                start_track_rev,
                                 current_item,
-                                scope,
-                            )
-                        };
-                        segments::load(
-                            &event_client,
-                            &weak,
-                            &playback_state,
-                            &rt,
-                            &segments_service,
-                        );
-                        if let Some(position) = resume {
-                            if let Err(e) = engine.seek(position) {
-                                warn!("could not auto-resume playback: {e}");
-                            }
-                        }
-                        let mc_payload: Option<(SharedMediaControls, String, Option<f64>)> =
-                            media_controls.as_ref().and_then(|mc| {
-                                let title = current_item.as_ref().map(|item| item.title.clone())?;
-                                let dur = if duration > 0.0 { Some(duration) } else { None };
-                                Some((mc.clone(), title, dur))
-                            });
-                        let paused_now =
-                            event_client.get_property::<bool>("pause").unwrap_or(false);
-                        let position_now = get_f64(&event_client, "time-pos").unwrap_or(0.0);
-                        if paused_now {
-                            sleep_inhibitor.lock().unwrap().release();
-                        } else {
-                            sleep_inhibitor.lock().unwrap().acquire();
-                        }
-                        let mut tracks = read_tracks(&event_client);
-                        let (audio_match, sub_match) = match current_scope.as_ref() {
-                            Some(scope) => {
-                                let prefs = track_prefs.read().unwrap();
+                                current_scope,
+                            ) = {
+                                let mut state = playback_state.lock().unwrap();
+                                // A previous file can finish opening after the queue selection changes.
+                                if path.is_none()
+                                    || (path != state.subtitles.original_url
+                                        && path != state.fallback_url)
+                                    || state.current_index.is_none()
+                                {
+                                    continue;
+                                }
+                                // Playback starts without waiting for the metadata context,
+                                // but remembered tracks need its folder/series scope.
+                                if !state.context_ready {
+                                    let epoch = state.subtitles.epoch;
+                                    state = CONTEXT_READY
+                                        .wait_timeout_while(state, CONTEXT_WAIT, |s| {
+                                            !s.context_ready && s.subtitles.epoch == epoch
+                                        })
+                                        .unwrap()
+                                        .0;
+                                    if state.subtitles.epoch != epoch {
+                                        continue;
+                                    }
+                                }
+                                state.active = state.current_index.is_some();
+                                state.subtitles.ready = state.active;
+                                let current_item = state
+                                    .current_index
+                                    .and_then(|idx| state.queue.get(idx))
+                                    .cloned();
+                                let start_position = state.start_position;
+                                let resume = current_item
+                                    .as_ref()
+                                    .and_then(|item| {
+                                        watch_sync.start_session(item.file_id, duration)
+                                    })
+                                    // `loadfile` may already have opened the file there.
+                                    .filter(|position| {
+                                        start_position
+                                            .is_none_or(|start| (start - position).abs() > 2.0)
+                                    });
+                                let scope = state.current_scope.clone().or_else(|| {
+                                    current_item.as_ref().map(|item| TrackScope {
+                                        file_id: item.file_id,
+                                        ..Default::default()
+                                    })
+                                });
                                 (
-                                    prefs.resolve_audio(scope, &tracks.audio_meta),
-                                    prefs.resolve_subtitle(scope, &tracks.subtitle_meta),
+                                    resume,
+                                    state.subtitles.epoch,
+                                    state.track_selection_rev,
+                                    current_item,
+                                    scope,
                                 )
+                            };
+                            segments::load(
+                                &event_client,
+                                &weak,
+                                &playback_state,
+                                &rt,
+                                &segments_service,
+                            );
+                            if let Some(position) = resume {
+                                if let Err(e) = engine.seek(position) {
+                                    warn!("could not auto-resume playback: {e}");
+                                }
                             }
-                            None => (TrackMatch::None, TrackMatch::None),
-                        };
-                        let engine_for_load = engine.clone();
-                        let subtitle_state = playback_state.clone();
-                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            let mc_payload: Option<(SharedMediaControls, String, Option<f64>)> =
+                                media_controls.as_ref().and_then(|mc| {
+                                    let title =
+                                        current_item.as_ref().map(|item| item.title.clone())?;
+                                    let dur = if duration > 0.0 { Some(duration) } else { None };
+                                    Some((mc.clone(), title, dur))
+                                });
+                            let paused_now =
+                                event_client.get_property::<bool>("pause").unwrap_or(false);
+                            let position_now = get_f64(&event_client, "time-pos").unwrap_or(0.0);
+                            if paused_now {
+                                sleep_inhibitor.lock().unwrap().release();
+                            } else {
+                                sleep_inhibitor.lock().unwrap().acquire();
+                            }
+                            throttle.reset_for_file();
+                            let mut tracks = read_tracks_cached(&event_client, &playback_state);
+                            let (audio_match, sub_match) = match current_scope.as_ref() {
+                                Some(scope) => {
+                                    let prefs = track_prefs.read().unwrap();
+                                    (
+                                        prefs.resolve_audio(scope, &tracks.audio_meta),
+                                        prefs.resolve_subtitle(scope, &tracks.subtitle_meta),
+                                    )
+                                }
+                                None => (TrackMatch::None, TrackMatch::None),
+                            };
+                            let engine_for_load = engine.clone();
+                            let subtitle_state = playback_state.clone();
+                            let _ = weak.upgrade_in_event_loop(move |app| {
                             let allow_restore = {
                                 let state = subtitle_state.lock().unwrap();
                                 if !state.subtitles.ready || state.subtitles.epoch != subtitle_epoch
@@ -640,7 +825,7 @@ fn register_events(
                                 }
                             }
                             if restored_any || !allow_restore {
-                                tracks = read_tracks(engine_for_load.mpv());
+                                tracks = read_tracks_cached(engine_for_load.mpv(), &subtitle_state);
                             }
                             if !tracks.selected_subtitle.is_empty() {
                                 let mut state = subtitle_state.lock().unwrap();
@@ -660,94 +845,275 @@ fn register_events(
                             app.set_player_subtitle_search_available(true);
                             apply_tracks(&app, tracks);
                         });
-                    }
-                    Some(Ok(Event::AudioReconfig)) => {
-                        let tracks = read_tracks(&event_client);
-                        let _ = weak.upgrade_in_event_loop(move |app| {
-                            apply_tracks(&app, tracks);
-                        });
-                    }
-                    Some(Ok(Event::Seek)) => {
-                        watch_sync.on_seek();
-                        if let Some(mc) = media_controls.clone() {
-                            let position = get_f64(&event_client, "time-pos").unwrap_or(0.0);
-                            let _ = weak.upgrade_in_event_loop(move |_| {
-                                let mut mc = mc.lock().unwrap();
-                                mc.set_position(position);
-                                mc.flush_position();
-                            });
                         }
-                    }
-                    Some(Ok(Event::PropertyChange { name, change, .. })) => {
-                        if name == "duration" {
-                            segments::load(
-                                &event_client,
-                                &weak,
-                                &playback_state,
-                                &rt,
-                                &segments_service,
-                            );
-                        }
-                        if name == "track-list/count" || name == "sid" {
-                            let tracks = read_tracks(&event_client);
+                        Some(Ok(Event::AudioReconfig)) => {
+                            let tracks = read_tracks_cached(&event_client, &playback_state);
                             let _ = weak.upgrade_in_event_loop(move |app| {
                                 apply_tracks(&app, tracks);
                             });
-                        } else {
-                            apply_property_change(
+                        }
+                        Some(Ok(Event::Seek)) => {
+                            // The held-back position predates the seek.
+                            throttle.pending_position = None;
+                            throttle.force_position = true;
+                            if playback_state.lock().unwrap().subtitles.ready {
+                                watch_sync.on_seek();
+                            }
+                            if let Some(mc) = media_controls.clone() {
+                                let position = get_f64(&event_client, "time-pos").unwrap_or(0.0);
+                                let _ = weak.upgrade_in_event_loop(move |_| {
+                                    let mut mc = mc.lock().unwrap();
+                                    mc.set_position(position);
+                                    mc.flush_position();
+                                });
+                            }
+                        }
+                        Some(Ok(Event::PropertyChange { name, change, .. })) => {
+                            if name == "duration" {
+                                segments::load(
+                                    &event_client,
+                                    &weak,
+                                    &playback_state,
+                                    &rt,
+                                    &segments_service,
+                                );
+                            }
+                            if name == "time-pos" {
+                                if let PropertyData::Double(position) = change {
+                                    if throttle.duration > 30.0
+                                        && (throttle.duration - position)
+                                            <= PREFETCH_BEFORE_END_SECS
+                                    {
+                                        maybe_prefetch_next_url(
+                                            &playback_state,
+                                            &client,
+                                            &config,
+                                            &rt,
+                                        );
+                                    }
+                                }
+                            }
+                            if name == "track-list/count" || name == "sid" {
+                                let tracks = read_tracks_cached(&event_client, &playback_state);
+                                let _ = weak.upgrade_in_event_loop(move |app| {
+                                    apply_tracks(&app, tracks);
+                                });
+                            } else {
+                                apply_property_change(
+                                    &weak,
+                                    &watch_sync,
+                                    media_controls.as_ref(),
+                                    &sleep_inhibitor,
+                                    &playback_state,
+                                    &mut throttle,
+                                    name,
+                                    change,
+                                );
+                            }
+                        }
+                        Some(Ok(_)) | None => {}
+                        // Only mpv error codes mean the file failed; undecodable text
+                        // (e.g. invalid UTF-8 subtitle lines) must not end playback.
+                        Some(Err(e @ libmpv2::Error::Raw(_))) => {
+                            handle_playback_error(
                                 &weak,
+                                &engine,
+                                &playback_state,
                                 &watch_sync,
                                 media_controls.as_ref(),
                                 &sleep_inhibitor,
-                                &playback_state,
-                                name,
-                                change,
+                                e.to_string(),
                             );
                         }
+                        Some(Err(e)) => tracing::debug!("ignoring undecodable mpv event: {e}"),
                     }
-                    Some(Ok(_)) | None => {}
-                    Some(Err(e)) => {
-                        let error_message = e.to_string();
-                        let fallback_url = {
-                            let mut state = playback_state.lock().unwrap();
-                            if !state.active || state.tried_fallback {
-                                None
-                            } else {
-                                state.tried_fallback = true;
-                                state.segments.reset();
-                                state.fallback_url.clone()
-                            }
-                        };
 
-                        if let Some(fallback_url) = fallback_url {
-                            let _ = weak.upgrade_in_event_loop(|app| segments::reset_ui(&app));
-                            warn!(
-                                "embedded mpv original playback failed, trying fallback: {error_message}"
-                            );
-                            if let Err(load_err) = engine.load(&fallback_url) {
-                                let load_err = load_err.to_string();
-                                let _ = weak.upgrade_in_event_loop(move |app| {
-                                    app.set_player_title(
-                                        format!("Embedded playback failed: {load_err}").into(),
-                                    );
-                                });
-                            }
-                        } else {
-                            let _ = weak.upgrade_in_event_loop(move |app| {
-                                app.set_player_title(
-                                    format!("Embedded playback failed: {error_message}").into(),
-                                );
-                            });
+                    if let Some((position, label)) = throttle.due_pending_position() {
+                        post_position(&weak, media_controls.as_ref(), position, label);
+                    }
+
+                    // Probe the UI event loop when idle or once a second instead of
+                    // queuing a no-op UI task for every mpv event.
+                    if idle || last_liveness.elapsed() >= LIVENESS_INTERVAL {
+                        last_liveness = Instant::now();
+                        if weak.upgrade_in_event_loop(|_| {}).is_err() {
+                            break;
                         }
                     }
-                }
-
-                if weak.upgrade_in_event_loop(|_| {}).is_err() {
-                    break;
                 }
             });
         }
         Err(e) => warn!("could not create embedded mpv event client: {e}"),
+    }
+}
+
+const LIVENESS_INTERVAL: Duration = Duration::from_secs(1);
+const POSITION_UI_INTERVAL: Duration = Duration::from_millis(200);
+const CACHE_UI_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Event-thread state that rate-limits high-frequency property updates
+/// (`time-pos` fires every video frame) before they reach the UI thread.
+#[derive(Default)]
+struct UiThrottle {
+    last_position_post: Option<Instant>,
+    last_position_second: Option<u64>,
+    /// Post the next position immediately (after a seek, pause or file load).
+    force_position: bool,
+    /// Latest position held back by the rate limit (trailing-edge flush).
+    pending_position: Option<f64>,
+    duration: f64,
+    last_cache_post: Option<Instant>,
+    last_cache_fraction: f32,
+}
+
+impl UiThrottle {
+    /// `start_queue_item` reset the UI to 0:00 / no buffer for the new file.
+    fn reset_for_file(&mut self) {
+        self.force_position = true;
+        self.pending_position = None;
+        self.last_position_second = None;
+        self.last_cache_post = None;
+        self.last_cache_fraction = 0.0;
+    }
+
+    /// Whether to post `position` now, and its label if the second changed.
+    fn position(&mut self, position: f64) -> Option<Option<String>> {
+        let now = Instant::now();
+        let due = std::mem::take(&mut self.force_position)
+            || self
+                .last_position_post
+                .is_none_or(|last| now.duration_since(last) >= POSITION_UI_INTERVAL);
+        if !due {
+            self.pending_position = Some(position);
+            return None;
+        }
+        self.pending_position = None;
+        self.last_position_post = Some(now);
+        let second = if position.is_finite() && position > 0.0 {
+            position.round() as u64
+        } else {
+            0
+        };
+        let label = (self.last_position_second != Some(second)).then(|| {
+            self.last_position_second = Some(second);
+            format_time(position)
+        });
+        Some(label)
+    }
+
+    /// A held-back position whose rate-limit window has passed, so the UI
+    /// settles on the true final position when updates stop (pause, stall).
+    fn due_pending_position(&mut self) -> Option<(f64, Option<String>)> {
+        let position = self.pending_position?;
+        let elapsed = self
+            .last_position_post
+            .is_none_or(|last| last.elapsed() >= POSITION_UI_INTERVAL);
+        if !elapsed {
+            return None;
+        }
+        self.force_position = true;
+        self.position(position).map(|label| (position, label))
+    }
+
+    fn cache_fraction(&mut self, cache_time: f64) -> Option<f32> {
+        let fraction = if self.duration > 0.0 && cache_time.is_finite() {
+            (cache_time / self.duration).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let now = Instant::now();
+        let changed = (fraction - self.last_cache_fraction).abs() >= 0.001
+            || (fraction >= 1.0) != (self.last_cache_fraction >= 1.0);
+        let due = self
+            .last_cache_post
+            .is_none_or(|last| now.duration_since(last) >= CACHE_UI_INTERVAL);
+        if !changed || !due {
+            return None;
+        }
+        self.last_cache_post = Some(now);
+        self.last_cache_fraction = fraction;
+        Some(fraction)
+    }
+}
+
+fn post_position(
+    weak: &slint::Weak<AppWindow>,
+    media_controls: Option<&SharedMediaControls>,
+    position: f64,
+    label: Option<String>,
+) {
+    let media_controls = media_controls.cloned();
+    let _ = weak.upgrade_in_event_loop(move |app| {
+        if let Some(mc) = media_controls {
+            mc.lock().unwrap().set_position(position);
+        }
+        app.set_player_position(position as f32);
+        if let Some(label) = label {
+            app.set_player_position_label(label.into());
+        }
+    });
+}
+
+/// An mpv playback error: retry once with the MP4 fallback stream, otherwise
+/// end the session fully so nothing (sleep inhibition, media controls, watch
+/// session) is left behind for a file that never played.
+fn handle_playback_error(
+    weak: &slint::Weak<AppWindow>,
+    engine: &PlayerEngine,
+    playback_state: &Arc<Mutex<PlayerPlaybackState>>,
+    watch_sync: &WatchSyncService,
+    media_controls: Option<&SharedMediaControls>,
+    sleep_inhibitor: &SharedSleepInhibitor,
+    error_message: String,
+) {
+    enum Recovery {
+        Ignore,
+        Fallback(String, Option<f64>),
+        Teardown,
+    }
+    let recovery = {
+        let mut state = playback_state.lock().unwrap();
+        if !state.active {
+            Recovery::Ignore
+        } else if !state.tried_fallback && state.fallback_url.is_some() {
+            state.tried_fallback = true;
+            state.segments.reset();
+            let url = state.fallback_url.clone().unwrap_or_default();
+            Recovery::Fallback(url, state.start_position)
+        } else {
+            Recovery::Teardown
+        }
+    };
+
+    let teardown = |message: String| {
+        warn!("embedded mpv playback failed: {message}");
+        watch_sync.on_session_end();
+        // Resets subtitle/segment sessions when the file had loaded.
+        subtitles::ended(playback_state, weak);
+        playback_state.lock().unwrap().active = false;
+        sleep_inhibitor.lock().unwrap().release();
+        let media_controls = media_controls.cloned();
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            if let Some(mc) = media_controls {
+                mc.lock().unwrap().release();
+            }
+            subtitles::reset_ui(&app);
+            segments::reset_ui(&app);
+            app.set_player_title(format!("Embedded playback failed: {message}").into());
+            refresh_watch_state_views(&app);
+        });
+    };
+
+    match recovery {
+        Recovery::Ignore => {}
+        Recovery::Fallback(url, start) => {
+            let _ = weak.upgrade_in_event_loop(|app| segments::reset_ui(&app));
+            warn!("embedded mpv original playback failed, trying fallback: {error_message}");
+            if let Err(load_err) = engine.load_at(&url, start) {
+                teardown(load_err.to_string());
+            }
+        }
+        Recovery::Teardown => teardown(error_message),
     }
 }
 
@@ -792,12 +1158,8 @@ fn register_callbacks(
         }
     });
 
-    let engine_for_seek = engine.clone();
-    app.on_player_seek(move |seconds| {
-        if let Err(e) = engine_for_seek.seek(seconds.into()) {
-            warn!("could not seek embedded mpv playback: {e}");
-        }
-    });
+    let seeker = SeekCoalescer::new(engine.clone(), playback_state.clone());
+    app.on_player_seek(move |seconds| seeker.seek(seconds.into()));
 
     let weak = app.as_weak();
     let engine_for_volume = engine.clone();
@@ -1104,8 +1466,7 @@ fn record_subtitle_selection(
         let Ok(id) = track_id.parse::<i64>() else {
             return;
         };
-        let tracks = read_tracks(engine.mpv());
-        let Some(meta) = tracks.subtitle_meta.into_iter().find(|m| m.id == id) else {
+        let Some(meta) = cached_track_meta(playback_state, engine, id, false) else {
             return;
         };
         meta.to_choice()
@@ -1127,8 +1488,7 @@ fn record_audio_selection(
     let Some(scope) = current_track_scope(playback_state) else {
         return;
     };
-    let tracks = read_tracks(engine.mpv());
-    let Some(meta) = tracks.audio_meta.into_iter().find(|m| m.id == id) else {
+    let Some(meta) = cached_track_meta(playback_state, engine, id, true) else {
         return;
     };
     if let Err(e) = track_prefs
@@ -1137,6 +1497,101 @@ fn record_audio_selection(
         .record_audio(&scope, meta.to_choice())
     {
         warn!("could not save audio track preference: {e}");
+    }
+}
+
+/// Track metadata for `id` from the cached `track-list`, re-reading mpv only if
+/// the track is unknown (e.g. it was added since the last read).
+fn cached_track_meta(
+    playback_state: &Arc<Mutex<PlayerPlaybackState>>,
+    engine: &PlayerEngine,
+    id: i64,
+    audio: bool,
+) -> Option<TrackMetadata> {
+    let find = |state: &PlayerPlaybackState| {
+        let list = if audio {
+            &state.audio_meta
+        } else {
+            &state.subtitle_meta
+        };
+        list.iter().find(|m| m.id == id).cloned()
+    };
+    if let Some(meta) = find(&*playback_state.lock().unwrap()) {
+        return Some(meta);
+    }
+    read_tracks_cached(engine.mpv(), playback_state);
+    find(&*playback_state.lock().unwrap())
+}
+
+const SCRUB_BURST: Duration = Duration::from_millis(400);
+const SCRUB_SETTLE: Duration = Duration::from_millis(250);
+
+/// Seeks from the UI. Isolated seeks (clicks, arrow keys) are exact. Rapid
+/// seeks while the user drags the progress bar use fast keyframe seeks, and a
+/// trailing exact seek lands on the final position once the drag settles.
+struct SeekCoalescer {
+    engine: Arc<PlayerEngine>,
+    playback_state: Arc<Mutex<PlayerPlaybackState>>,
+    state: Rc<RefCell<SeekCoalescerState>>,
+    settle: Rc<slint::Timer>,
+}
+
+#[derive(Default)]
+struct SeekCoalescerState {
+    last_seek: Option<Instant>,
+    pending_exact: Option<(u64, f64)>,
+}
+
+impl SeekCoalescer {
+    fn new(engine: Arc<PlayerEngine>, playback_state: Arc<Mutex<PlayerPlaybackState>>) -> Self {
+        Self {
+            engine,
+            playback_state,
+            state: Rc::default(),
+            settle: Rc::new(slint::Timer::default()),
+        }
+    }
+
+    fn seek(&self, seconds: f64) {
+        let now = Instant::now();
+        let epoch = self.playback_state.lock().unwrap().subtitles.epoch;
+        let burst = {
+            let mut state = self.state.borrow_mut();
+            let burst = state
+                .last_seek
+                .is_some_and(|last| now.duration_since(last) < SCRUB_BURST);
+            state.last_seek = Some(now);
+            state.pending_exact = burst.then_some((epoch, seconds));
+            burst
+        };
+        let result = if burst {
+            self.engine.seek_keyframe(seconds)
+        } else {
+            self.settle.stop();
+            self.engine.seek(seconds)
+        };
+        if let Err(e) = result {
+            warn!("could not seek embedded mpv playback: {e}");
+            return;
+        }
+        if burst {
+            let engine = self.engine.clone();
+            let playback_state = self.playback_state.clone();
+            let state = self.state.clone();
+            self.settle
+                .start(slint::TimerMode::SingleShot, SCRUB_SETTLE, move || {
+                    let Some((seek_epoch, position)) = state.borrow_mut().pending_exact.take()
+                    else {
+                        return;
+                    };
+                    if playback_state.lock().unwrap().subtitles.epoch != seek_epoch {
+                        return;
+                    }
+                    if let Err(e) = engine.seek(position) {
+                        warn!("could not finish embedded mpv seek: {e}");
+                    }
+                });
+        }
     }
 }
 
@@ -1172,9 +1627,29 @@ fn start_queue_item(
         state.fallback_url = Some(fallback_url.clone());
         state.last_subtitle_track = None;
         state.current_scope = None;
+        state.context_ready = false;
+        state.start_position = None;
+        state.subtitle_meta.clear();
+        state.audio_meta.clear();
         state.track_selection_rev = state.track_selection_rev.wrapping_add(1);
         state.current_index = Some(index);
+        state.prefetch_started_for = None;
     }
+    CONTEXT_READY.notify_all();
+
+    let prefetched_url = {
+        let mut state = playback_state.lock().unwrap();
+        match state.prefetched_url.take() {
+            Some((cached_id, cached_token, url, fetched_at))
+                if cached_id == item.file_id
+                    && cached_token == token
+                    && fetched_at.elapsed() < PREFETCH_URL_TTL =>
+            {
+                Some(url)
+            }
+            _ => None,
+        }
+    };
 
     app.set_player_playlist_current_id(item.file_id.to_string().into());
     let queue_len = playback_state.lock().unwrap().queue.len();
@@ -1191,26 +1666,43 @@ fn start_queue_item(
     let file_id = item.file_id;
     let item_for_ctx = item;
     let epoch = playback_state.lock().unwrap().subtitles.epoch;
+    let ctx_state = playback_state.clone();
     rt.spawn(async move {
-        let (resolved, resolved_ctx) = tokio::join!(
-            putio::stream::resolve_play_url(&client, &token, file_id),
-            tokio::task::spawn_blocking(move || {
-                context::resolve_item_context(&item_for_ctx, &metadata_stores)
-            })
-        );
+        // Local metadata lookups run alongside stream resolution, but never
+        // delay opening the stream; FileLoaded waits for them if needed.
+        let context = tokio::task::spawn_blocking(move || {
+            context::resolve_item_context(&item_for_ctx, &metadata_stores)
+        });
+        let pull_sync = watch_sync.clone();
+        let initial_pull = tokio::task::spawn_blocking(move || {
+            pull_sync.wait_for_initial_pull(INITIAL_PULL_PLAYBACK_WAIT);
+        });
+        let resolved = match prefetched_url {
+            Some(url) => Ok(url),
+            None => putio::stream::resolve_play_url(&client, &token, file_id).await,
+        };
+        let _ = initial_pull.await;
         let _ = weak.upgrade_in_event_loop(move |app| {
             let mut state = playback_state.lock().unwrap();
             if state.subtitles.epoch != epoch {
                 return;
             }
-            if let Ok(ctx) = resolved_ctx {
-                state.current_scope = Some(ctx.scope);
-                state.subtitles.context = ctx.search;
-            }
             state.subtitles.original_url = resolved.as_ref().ok().cloned();
-            let url = resolved.as_deref().unwrap_or(&fallback_url);
-            let message = match engine.load(url) {
-                Ok(()) => {
+            let url = match resolved.as_deref() {
+                Ok(url) => url.to_owned(),
+                Err(_) => fallback_url.clone(),
+            };
+            // Already on the fallback stream: a playback error must not retry it.
+            if url == fallback_url {
+                state.tried_fallback = true;
+            }
+            // Resume inside `loadfile` so mpv opens and buffers the stream at the
+            // saved position instead of at 0 followed by a seek. Read-only lookup
+            // here; `Event::FileLoaded` starts the actual `WatchSession`.
+            let start = watch_sync.resume_position(file_id, 0.0);
+            let message = match engine.load_at(&url, start) {
+                Ok(applied) => {
+                    state.start_position = start.filter(|_| applied);
                     // A deliberate Play/Next action starts the selected episode even if
                     // the previous episode was paused when its credits were skipped.
                     if let Err(e) = engine.set_pause(false) {
@@ -1218,12 +1710,70 @@ fn start_queue_item(
                     }
                     playback_title
                 }
-                Err(_) => "Could not start embedded playback.".to_string(),
+                Err(_) => {
+                    state.active = false;
+                    "Could not start embedded playback.".to_string()
+                }
             };
             drop(state);
             app.set_player_title(message.into());
             app.window().request_redraw();
         });
+        let context = context.await;
+        let mut state = ctx_state.lock().unwrap();
+        if state.subtitles.epoch != epoch {
+            drop(state);
+            CONTEXT_READY.notify_all();
+            return;
+        }
+        if let Ok(ctx) = context {
+            state.current_scope = Some(ctx.scope);
+            state.subtitles.context = ctx.search;
+        }
+        state.context_ready = true;
+        drop(state);
+        CONTEXT_READY.notify_all();
+    });
+}
+
+fn maybe_prefetch_next_url(
+    playback_state: &Arc<Mutex<PlayerPlaybackState>>,
+    client: &PutioClient,
+    config: &ConfigStore,
+    rt: &Runtime,
+) {
+    let next_file_id = {
+        let mut state = playback_state.lock().unwrap();
+        if !state.active || !state.subtitles.ready {
+            return;
+        }
+        let Some(next_id) = state
+            .current_index
+            .and_then(|idx| state.queue.get(idx + 1))
+            .map(|item| item.file_id)
+        else {
+            return;
+        };
+        if state.prefetch_started_for == Some(next_id) {
+            return;
+        }
+        state.prefetch_started_for = Some(next_id);
+        next_id
+    };
+
+    let token = config.oauth_token();
+    if token.is_empty() {
+        return;
+    }
+    let client = client.clone();
+    let playback_state = playback_state.clone();
+    rt.spawn(async move {
+        if let Ok(url) = putio::stream::resolve_play_url(&client, &token, next_file_id).await {
+            let mut state = playback_state.lock().unwrap();
+            if state.prefetch_started_for == Some(next_file_id) {
+                state.prefetched_url = Some((next_file_id, token, url, Instant::now()));
+            }
+        }
     });
 }
 
@@ -1283,6 +1833,13 @@ fn reset_player_state(app: &AppWindow) {
 }
 
 pub(crate) fn refresh_watch_state_views(app: &AppWindow) {
+    // Rebuilding hidden library views during playback costs UI-thread time
+    // for nothing; refresh them when the player closes instead.
+    if app.get_view() == crate::app_ui::VIEW_PLAYER {
+        WATCH_VIEWS_STALE.store(true, Ordering::Release);
+        return;
+    }
+    WATCH_VIEWS_STALE.store(false, Ordering::Release);
     app.invoke_request_refresh();
     app.invoke_media_refresh();
     if app.get_tv_show_series_id() != 0 {
@@ -1321,11 +1878,13 @@ fn apply_property_change(
     media_controls: Option<&SharedMediaControls>,
     sleep_inhibitor: &SharedSleepInhibitor,
     playback_state: &Arc<Mutex<PlayerPlaybackState>>,
+    throttle: &mut UiThrottle,
     name: &str,
     change: PropertyData<'_>,
 ) {
     match (name, change) {
         ("pause", PropertyData::Flag(paused)) => {
+            throttle.force_position = true;
             watch_sync.on_pause(paused);
             let media_controls = media_controls.cloned();
             if playback_state.lock().unwrap().active {
@@ -1343,19 +1902,20 @@ fn apply_property_change(
             });
         }
         ("time-pos", PropertyData::Double(position)) => {
-            watch_sync.on_position(position, 0.0);
+            // Positions reported while a replacement file opens belong to the
+            // previous file and must not be recorded against the new one.
+            if playback_state.lock().unwrap().subtitles.ready {
+                watch_sync.on_position(position, 0.0);
+            }
             segments::position(weak, playback_state, position);
-            let media_controls = media_controls.cloned();
-            let label = format_time(position);
-            let _ = weak.upgrade_in_event_loop(move |app| {
-                if let Some(mc) = media_controls {
-                    mc.lock().unwrap().set_position(position);
-                }
-                app.set_player_position(position as f32);
-                app.set_player_position_label(label.into());
-            });
+            // time-pos fires every frame; the UI only needs ~5 Hz and a new
+            // label once per second.
+            if let Some(label) = throttle.position(position) {
+                post_position(weak, media_controls, position, label);
+            }
         }
         ("duration", PropertyData::Double(duration)) => {
+            throttle.duration = duration;
             watch_sync.on_duration(duration);
             let media_controls = media_controls.cloned();
             let label = format_time(duration);
@@ -1370,15 +1930,11 @@ fn apply_property_change(
             });
         }
         ("demuxer-cache-time", PropertyData::Double(cache_time)) => {
-            let _ = weak.upgrade_in_event_loop(move |app| {
-                let duration = app.get_player_duration();
-                let fraction = if duration > 0.0 {
-                    (cache_time as f32 / duration).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                app.set_player_buffered_fraction(fraction);
-            });
+            if let Some(fraction) = throttle.cache_fraction(cache_time) {
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    app.set_player_buffered_fraction(fraction);
+                });
+            }
         }
         ("volume", PropertyData::Double(volume)) => {
             let _ = weak.upgrade_in_event_loop(move |app| app.set_player_volume(volume as f32));
@@ -1414,8 +1970,25 @@ fn apply_tracks(app: &AppWindow, tracks: PlayerTracks) {
     app.set_player_selected_audio(tracks.selected_audio);
 }
 
+/// Read the track list and remember its metadata for the current file.
+fn read_tracks_cached(mpv: &Mpv, playback_state: &Arc<Mutex<PlayerPlaybackState>>) -> PlayerTracks {
+    let tracks = read_tracks(mpv);
+    let mut state = playback_state.lock().unwrap();
+    // While a replacement file opens, the list may still describe the old one.
+    if state.subtitles.ready {
+        state.subtitle_meta = tracks.subtitle_meta.clone();
+        state.audio_meta = tracks.audio_meta.clone();
+    }
+    tracks
+}
+
 fn read_tracks(mpv: &Mpv) -> PlayerTracks {
-    let count = get_i64(mpv, "track-list/count").unwrap_or(0).max(0);
+    // One native node read for the whole list instead of ~10 property reads
+    // (each a round trip through mpv's core lock) per track.
+    let entries = mpv_nodes::track_list(mpv).unwrap_or_else(|e| {
+        tracing::debug!("could not read mpv track-list: {e}");
+        Vec::new()
+    });
     let mut subtitles = vec![PlayerTrack {
         id: SharedString::from(""),
         name: SharedString::from("Off"),
@@ -1428,23 +2001,23 @@ fn read_tracks(mpv: &Mpv) -> PlayerTracks {
     let mut bitmap_subtitles = false;
     let mut selected_audio = SharedString::from("");
 
-    for index in 0..count {
-        let prefix = format!("track-list/{index}");
-        let Some(kind) = get_string(mpv, &format!("{prefix}/type")) else {
+    for entry in entries {
+        let mpv_nodes::TrackEntry {
+            kind,
+            id,
+            selected,
+            default,
+            forced,
+            external,
+            external_filename,
+            lang,
+            title,
+            codec,
+        } = entry;
+        if kind != "sub" && kind != "audio" {
             continue;
-        };
-        let Some(id) = get_i64(mpv, &format!("{prefix}/id")) else {
-            continue;
-        };
+        }
         let id_string = id.to_string();
-        let selected = get_bool(mpv, &format!("{prefix}/selected")).unwrap_or(false);
-        let default = get_bool(mpv, &format!("{prefix}/default")).unwrap_or(false);
-        let forced = get_bool(mpv, &format!("{prefix}/forced")).unwrap_or(false);
-        let external = get_bool(mpv, &format!("{prefix}/external")).unwrap_or(false);
-        let external_filename = get_string(mpv, &format!("{prefix}/external-filename"));
-        let lang = get_string(mpv, &format!("{prefix}/lang"));
-        let title = get_string(mpv, &format!("{prefix}/title"));
-        let codec = get_string(mpv, &format!("{prefix}/codec"));
 
         let label_base = if kind == "sub" { "Subtitle" } else { "Audio" };
         let name = title
@@ -1479,26 +2052,22 @@ fn read_tracks(mpv: &Mpv) -> PlayerTracks {
             ordinal_in_lang: 0,
         };
 
-        match kind.as_str() {
-            "sub" => {
-                if selected {
-                    selected_subtitle = SharedString::from(id_string.as_str());
-                    bitmap_subtitles = matches!(
-                        codec.as_deref(),
-                        Some("hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub")
-                    );
-                }
-                subtitles.push(track);
-                subtitle_meta.push(meta);
+        if kind == "sub" {
+            if selected {
+                selected_subtitle = SharedString::from(id_string.as_str());
+                bitmap_subtitles = matches!(
+                    codec.as_deref(),
+                    Some("hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle" | "xsub")
+                );
             }
-            "audio" => {
-                if selected {
-                    selected_audio = SharedString::from(id_string.as_str());
-                }
-                audio.push(track);
-                audio_meta.push(meta);
+            subtitles.push(track);
+            subtitle_meta.push(meta);
+        } else {
+            if selected {
+                selected_audio = SharedString::from(id_string.as_str());
             }
-            _ => {}
+            audio.push(track);
+            audio_meta.push(meta);
         }
     }
 
@@ -1520,14 +2089,6 @@ fn get_string(mpv: &Mpv, name: &str) -> Option<String> {
     mpv.get_property::<String>(name)
         .ok()
         .filter(|s| !s.is_empty())
-}
-
-fn get_i64(mpv: &Mpv, name: &str) -> Option<i64> {
-    mpv.get_property::<i64>(name).ok()
-}
-
-fn get_bool(mpv: &Mpv, name: &str) -> Option<bool> {
-    mpv.get_property::<bool>(name).ok()
 }
 
 fn get_f64(mpv: &Mpv, name: &str) -> Option<f64> {

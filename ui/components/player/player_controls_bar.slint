@@ -52,6 +52,9 @@ export component PlayerControlsBar inherits Rectangle {
     height: 120px;
     background: @linear-gradient(0deg, #000000e6 0%, #00000099 58%, #00000000 100%);
     opacity: root.controls_visible ? 1 : 0;
+    // Fully faded out: skip rendering so FemtoVG does not composite an
+    // off-screen opacity layer for the bar on every video frame.
+    visible: root.opacity > 0;
 
     private property <bool> subtitle_open: false;
     private property <bool> audio_open: false;

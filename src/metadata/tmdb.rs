@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::api::PendingRequests;
 use anyhow::{anyhow, Result};
 use regex::Regex;
 use reqwest::{Client, StatusCode};
@@ -19,6 +20,7 @@ const IMAGE_LANGUAGES: &str = "en,null";
 #[derive(Debug, Clone)]
 #[allow(clippy::upper_case_acronyms)]
 pub struct TMDBAPI {
+    pending: Arc<PendingRequests<Value>>,
     http: Client,
     cfg: Arc<ConfigStore>,
     cache: Arc<TMDBStore>,
@@ -27,11 +29,18 @@ pub struct TMDBAPI {
 impl TMDBAPI {
     pub fn new(cfg: Arc<ConfigStore>, cache: Arc<TMDBStore>) -> Self {
         let http = Client::builder()
+            .tcp_nodelay(true)
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .user_agent("PutMPV/1.0")
             .build()
             .expect("reqwest client build");
-        Self { http, cfg, cache }
+        Self {
+            pending: Arc::default(),
+            http,
+            cfg,
+            cache,
+        }
     }
 
     pub fn effective_api_key(&self) -> Result<String> {
@@ -65,7 +74,11 @@ impl TMDBAPI {
         if let Some(year) = year {
             params.push(("year", year));
         }
-        let data = self.request_json("/search/movie", &params).await?;
+        let key = format!("search/movie:{params:?}");
+        let data = self
+            .pending
+            .run(&key, self.request_json("/search/movie", &params))
+            .await?;
         let response: MovieSearchResponse = serde_json::from_value(data)?;
         Ok(response.results)
     }
@@ -83,7 +96,11 @@ impl TMDBAPI {
         if let Some(year) = year {
             params.push(("year", year));
         }
-        let data = self.request_json("/search/tv", &params).await?;
+        let key = format!("search/tv:{params:?}");
+        let data = self
+            .pending
+            .run(&key, self.request_json("/search/tv", &params))
+            .await?;
         let response: TVSearchResponse = serde_json::from_value(data)?;
         Ok(response.results)
     }
@@ -210,8 +227,19 @@ impl TMDBAPI {
                 return Ok(parsed);
             }
         }
-        let data = self.request_json(endpoint, params).await?;
-        self.cache.set_cached_data(cache_key, data.clone())?;
+        let data = self
+            .pending
+            .run(cache_key, async {
+                if let Some(data) = self.cache.get_cached_data(cache_key) {
+                    if serde_json::from_value::<T>(data.clone()).is_ok() {
+                        return Ok(data);
+                    }
+                }
+                let data = self.request_json(endpoint, params).await?;
+                self.cache.set_cached_data(cache_key, data.clone())?;
+                Ok(data)
+            })
+            .await?;
         Ok(serde_json::from_value(data)?)
     }
 

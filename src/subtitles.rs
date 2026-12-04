@@ -1,6 +1,16 @@
 //! On-demand subtitle discovery across put.io, BSPlayer, and Stremio OpenSubtitles v3.
 //! Provider credentials and stream URLs never enter UI models.
-use std::{collections::HashSet, io::Read, path::PathBuf, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    io::Read,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
+    time::{Duration, SystemTime},
+};
 
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::{Client, StatusCode};
@@ -57,28 +67,82 @@ pub struct SearchResult {
     pub note: String,
 }
 
-fn cached_file(file_id: u64) -> Option<PutIoFile> {
-    fn find(node: &DirectoryNode, id: u64) -> Option<PutIoFile> {
-        node.files
-            .iter()
-            .find(|f| f.id == id)
-            .cloned()
-            .or_else(|| node.children.iter().find_map(|n| find(n, id)))
-    }
-    let tree = crate::storage::files_store::FilesStore::load()
-        .ok()?
-        .read_tree()
-        .ok()?;
-    find(&tree.root, file_id)
+/// Identity of `files.json` on disk; the cached index is reused until it changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FilesStamp {
+    modified: SystemTime,
+    len: u64,
 }
 
-pub async fn search(
+type FileIndex = Arc<HashMap<u64, PutIoFile>>;
+
+fn files_index_cache() -> &'static Mutex<Option<(FilesStamp, FileIndex)>> {
+    static CACHE: OnceLock<Mutex<Option<(FilesStamp, FileIndex)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn index_tree(node: &DirectoryNode, index: &mut HashMap<u64, PutIoFile>) {
+    for file in &node.files {
+        index.entry(file.id).or_insert_with(|| file.clone());
+    }
+    for child in &node.children {
+        index_tree(child, index);
+    }
+}
+
+/// Look up a file in the locally synced put.io tree. `files.json` is only parsed again when its
+/// modification time or size changes, so repeated subtitle searches never re-read it from disk.
+fn cached_file(file_id: u64) -> Option<PutIoFile> {
+    let path = crate::storage::config_dir().ok()?.join("files.json");
+    let metadata = std::fs::metadata(&path).ok()?;
+    let stamp = FilesStamp {
+        modified: metadata.modified().ok()?,
+        len: metadata.len(),
+    };
+    let cache = files_index_cache();
+    let cached = {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .filter(|(cached_stamp, _)| *cached_stamp == stamp)
+            .map(|(_, index)| index.clone())
+    };
+    let index = match cached {
+        Some(index) => index,
+        None => {
+            let tree = crate::storage::files_store::FilesStore::load()
+                .ok()?
+                .read_tree()
+                .ok()?;
+            let mut index = HashMap::new();
+            index_tree(&tree.root, &mut index);
+            let index: FileIndex = Arc::new(index);
+            *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, index.clone()));
+            index
+        }
+    };
+    index.get(&file_id).cloned()
+}
+
+fn putio_partial_note(count: usize) -> String {
+    if count == 1 {
+        "Found 1 put.io subtitle; searching OpenSubtitles…".into()
+    } else {
+        format!("Found {count} put.io subtitles; searching OpenSubtitles…")
+    }
+}
+
+/// Searches put.io and external subtitle providers, publishing put.io candidates through
+/// `partial` as soon as they are ranked while slower external providers (hashing, Cinemeta,
+/// OpenSubtitles) are still running. The final result contains the complete, deduplicated list.
+pub async fn search_progressive(
     client: &PutioClient,
     token: &str,
     file_id: u64,
     original_url: Option<String>,
     context: SearchContext,
     progress: impl Fn(&str),
+    partial: impl Fn(Vec<Candidate>, String),
 ) -> Result<SearchResult> {
     if token.is_empty() {
         bail!("Sign in to put.io to search for subtitles.");
@@ -228,52 +292,39 @@ pub async fn search(
         (video_hash, stremio_res)
     };
 
-    let (putio_listed, (video_hash, stremio_res)) = tokio::join!(putio_fut, stremio_pipeline_fut);
+    // Set once the external pipeline finishes, so put.io results are only published early
+    // when they would actually arrive ahead of the complete list.
+    let external_done = AtomicBool::new(false);
+    let stremio_pipeline_fut = async {
+        let output = stremio_pipeline_fut.await;
+        external_done.store(true, Ordering::Release);
+        output
+    };
+
+    let putio_branch_fut = async {
+        let listed = putio_fut.await;
+        let ranked = rank_putio_subtitles(listed, &context, &file_name, &preferred_langs);
+        if let Ok(Some(ranked)) = &ranked {
+            if !ranked.is_empty() && !external_done.load(Ordering::Acquire) {
+                let early = finalize_candidates(ranked.clone());
+                let note = putio_partial_note(early.len());
+                partial(early, note);
+            }
+        }
+        ranked
+    };
+
+    let (putio_ranked, (video_hash, stremio_res)) =
+        tokio::join!(putio_branch_fut, stremio_pipeline_fut);
 
     let mut putio_failed = false;
-    let mut putio_ranked: Vec<(u32, Candidate)> = match putio_listed {
-        Ok(subtitles) => subtitles
-            .into_iter()
-            // Skip embedded MKV tracks only when the active stream already exposes them in mpv.
-            .filter(|sub| context.include_putio_mkv || sub.source != "mkv")
-            .filter_map(|sub| {
-                let rank = match_score(&file_name, &sub.name)?;
-                let lang_code = normalize_lang_code(&sub.language_code);
-                let lang_bonus = if preferred_langs.contains(&lang_code) {
-                    120
-                } else {
-                    0
-                };
-                let source = match sub.source.as_str() {
-                    "folder" => "put.io · Folder",
-                    "mkv" => "put.io · MKV",
-                    "opensubtitles" | "opensubtitles_rest" => "put.io · OpenSubtitles",
-                    _ => "put.io",
-                };
-                let folder_bonus = if sub.source == "folder" { 80 } else { 0 };
-                Some((
-                    rank + lang_bonus + folder_bonus,
-                    Candidate {
-                        id: format!("putio:{}", sub.key),
-                        name: sub.name,
-                        language: if sub.language.trim().is_empty() {
-                            display_language(&lang_code)
-                        } else {
-                            sub.language
-                        },
-                        language_code: lang_code,
-                        source: source.into(),
-                        format: "srt".into(),
-                        download: Download::Putio(sub.key),
-                    },
-                ))
-            })
-            .collect(),
-        Err(ApiError::Unauthorized) => return Err(api_message(ApiError::Unauthorized)),
-        Err(_) => {
+    let mut putio_ranked: Vec<(u32, Candidate)> = match putio_ranked {
+        Ok(Some(ranked)) => ranked,
+        Ok(None) => {
             putio_failed = true;
             Vec::new()
         }
+        Err(err) => return Err(err),
     };
 
     let mut external_failed = 0usize;
@@ -338,6 +389,60 @@ pub async fn search(
         candidates: Vec::new(),
         note: "No matching subtitles found. Try entering a title or IMDb ID above.".into(),
     })
+}
+
+/// Rank put.io's subtitle listing for `file_name`.
+/// `Ok(None)` means put.io failed for a non-auth reason; an expired session is an error.
+fn rank_putio_subtitles(
+    listed: std::result::Result<Vec<putio::subtitles::Subtitle>, ApiError>,
+    context: &SearchContext,
+    file_name: &str,
+    preferred_langs: &HashSet<String>,
+) -> Result<Option<Vec<(u32, Candidate)>>> {
+    let subtitles = match listed {
+        Ok(subtitles) => subtitles,
+        Err(ApiError::Unauthorized) => return Err(api_message(ApiError::Unauthorized)),
+        Err(_) => return Ok(None),
+    };
+    Ok(Some(
+        subtitles
+            .into_iter()
+            // Skip embedded MKV tracks only when the active stream already exposes them in mpv.
+            .filter(|sub| context.include_putio_mkv || sub.source != "mkv")
+            .filter_map(|sub| {
+                let rank = match_score(file_name, &sub.name)?;
+                let lang_code = normalize_lang_code(&sub.language_code);
+                let lang_bonus = if preferred_langs.contains(&lang_code) {
+                    120
+                } else {
+                    0
+                };
+                let source = match sub.source.as_str() {
+                    "folder" => "put.io · Folder",
+                    "mkv" => "put.io · MKV",
+                    "opensubtitles" | "opensubtitles_rest" => "put.io · OpenSubtitles",
+                    _ => "put.io",
+                };
+                let folder_bonus = if sub.source == "folder" { 80 } else { 0 };
+                Some((
+                    rank + lang_bonus + folder_bonus,
+                    Candidate {
+                        id: format!("putio:{}", sub.key),
+                        name: sub.name,
+                        language: if sub.language.trim().is_empty() {
+                            display_language(&lang_code)
+                        } else {
+                            sub.language
+                        },
+                        language_code: lang_code,
+                        source: source.into(),
+                        format: "srt".into(),
+                        download: Download::Putio(sub.key),
+                    },
+                ))
+            })
+            .collect(),
+    ))
 }
 
 async fn fetch_putio_languages(client: &PutioClient, token: &str) -> Result<Vec<String>> {
@@ -1192,11 +1297,31 @@ fn manual_search_result(query: &str, ranked: Vec<(u32, Candidate)>) -> SearchRes
     }
 }
 
-fn http_client() -> Result<Client> {
-    Ok(Client::builder()
+fn client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
         .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(10))
+        .tcp_nodelay(true)
         .user_agent("PutMPV/1.0")
-        .build()?)
+}
+
+/// Return the client stored in `cell`, building it on first use. `Client` is a cheap
+/// `Arc` handle, so every caller shares one connection pool (and its TLS sessions).
+fn shared_client(
+    cell: &'static OnceLock<Client>,
+    build: impl FnOnce() -> Result<Client>,
+) -> Result<Client> {
+    if let Some(client) = cell.get() {
+        return Ok(client.clone());
+    }
+    let client = build()?;
+    // A concurrent caller may have won the race; either client is equivalent.
+    Ok(cell.get_or_init(|| client).clone())
+}
+
+fn http_client() -> Result<Client> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    shared_client(&CLIENT, || Ok(client_builder().build()?))
 }
 
 fn allowlisted_http_client(allowed: fn(&str) -> bool) -> Result<Client> {
@@ -1209,19 +1334,30 @@ fn allowlisted_http_client(allowed: fn(&str) -> bool) -> Result<Client> {
             attempt.error("blocked redirect to disallowed host")
         }
     });
-    Ok(Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent("PutMPV/1.0")
-        .redirect(policy)
-        .build()?)
+    Ok(client_builder().redirect(policy).build()?)
 }
 
 fn stremio_http_client() -> Result<Client> {
-    allowlisted_http_client(safe_stremio_url)
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    shared_client(&CLIENT, || allowlisted_http_client(safe_stremio_url))
 }
 
 fn bsplayer_http_client() -> Result<Client> {
-    allowlisted_http_client(safe_subtitle_url)
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    shared_client(&CLIENT, || {
+        let policy = reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.error("too many redirects")
+            } else if safe_subtitle_url(attempt.url().as_str()) {
+                attempt.follow()
+            } else {
+                attempt.error("blocked redirect to disallowed host")
+            }
+        });
+        // BSPlayer serves gzipped subtitle payloads manually decompressed below;
+        // disable reqwest auto-gzip so Content-Encoding: gzip never double-decompresses.
+        Ok(client_builder().no_gzip().redirect(policy).build()?)
+    })
 }
 
 async fn limited(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
@@ -1446,15 +1582,77 @@ async fn bsplayer_search_with_hash(
     bail!("BSPlayer is unavailable")
 }
 
-fn validate_content(bytes: &[u8], format: &str) -> Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Utf16Order {
+    Little,
+    Big,
+}
+
+/// Detect UTF-16 text: by byte-order mark, or (BOM-less) by a strict pattern where every code
+/// unit of the opening sample is printable ASCII/whitespace with a zero high byte. Arbitrary
+/// binary data containing NULs never satisfies the BOM-less pattern.
+fn detect_utf16(bytes: &[u8]) -> Option<(Utf16Order, usize)> {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        // FF FE 00 00 is a UTF-32 LE BOM; leave it to the binary check.
+        if bytes.len() >= 4 && bytes[2] == 0 && bytes[3] == 0 {
+            return None;
+        }
+        return Some((Utf16Order::Little, 2));
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return Some((Utf16Order::Big, 2));
+    }
+    let sample = &bytes[..bytes.len().min(512)];
+    if sample.len() < 16 {
+        return None;
+    }
+    let ascii_unit = |text: u8, zero: u8| {
+        zero == 0 && (text.is_ascii_graphic() || matches!(text, b' ' | b'\t' | b'\r' | b'\n'))
+    };
+    let pairs = sample.chunks_exact(2);
+    if pairs.clone().all(|p| ascii_unit(p[0], p[1])) {
+        Some((Utf16Order::Little, 0))
+    } else if pairs.clone().all(|p| ascii_unit(p[1], p[0])) {
+        Some((Utf16Order::Big, 0))
+    } else {
+        None
+    }
+}
+
+/// Decode UTF-16 (after its BOM, if any) to UTF-8. A dangling odd trailing byte is ignored and
+/// unpaired surrogates become U+FFFD rather than failing the whole file.
+fn decode_utf16(bytes: &[u8], order: Utf16Order) -> String {
+    let units = bytes.chunks_exact(2).map(|pair| match order {
+        Utf16Order::Little => u16::from_le_bytes([pair[0], pair[1]]),
+        Utf16Order::Big => u16::from_be_bytes([pair[0], pair[1]]),
+    });
+    char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
+/// Validate a downloaded subtitle and return the bytes to store for mpv: UTF-16 payloads are
+/// transcoded to UTF-8 first; every other payload is returned unchanged.
+fn validate_content<'a>(bytes: &'a [u8], format: &str) -> Result<Cow<'a, [u8]>> {
     if bytes.is_empty() || bytes.len() > MAX_SUBTITLE_BYTES {
         bail!("Subtitle file is empty or too large");
     }
-    // Providers may supply a legacy text encoding; MPV handles decoding. Reject binary/HTML responses.
+    let bytes: Cow<'a, [u8]> = match detect_utf16(bytes) {
+        Some((order, bom)) => {
+            let decoded = decode_utf16(&bytes[bom..], order).into_bytes();
+            if decoded.is_empty() || decoded.len() > MAX_SUBTITLE_BYTES {
+                bail!("Subtitle file is empty or too large");
+            }
+            Cow::Owned(decoded)
+        }
+        None => Cow::Borrowed(bytes),
+    };
+    // Providers may supply a legacy 8-bit encoding; MPV handles decoding. Reject binary/HTML
+    // responses (UTF-16 has already been decoded, so a NUL here means genuinely binary data).
     if bytes.contains(&0) {
         bail!("Unsupported binary subtitle file");
     }
-    let text = String::from_utf8_lossy(bytes);
+    let text = String::from_utf8_lossy(&bytes);
     let lower = text.to_ascii_lowercase();
     if lower.contains("<html") || lower.contains("<!doctype html") {
         bail!("The provider returned a web page instead of subtitles");
@@ -1469,7 +1667,8 @@ fn validate_content(bytes: &[u8], format: &str) -> Result<()> {
     if !valid {
         bail!("The provider returned an invalid subtitle file");
     }
-    Ok(())
+    drop(text);
+    Ok(bytes)
 }
 
 fn decompress(bytes: &[u8]) -> Result<Vec<u8>> {
@@ -1524,7 +1723,12 @@ pub async fn download(
                 .header("User-Agent", "BSPlayer/2.x (1022.12360)")
                 .send()
                 .await?;
-            decompress(&limited(response, MAX_SUBTITLE_BYTES).await?)?
+            let raw = limited(response, MAX_SUBTITLE_BYTES).await?;
+            if raw.starts_with(&[0x1f, 0x8b]) || (raw.len() >= 2 && raw[0] == 0x78) {
+                decompress(&raw)?
+            } else {
+                raw
+            }
         }
         Download::Stremio(url) => {
             if !safe_stremio_url(url) {
@@ -1539,7 +1743,8 @@ pub async fn download(
             }
         }
     };
-    validate_content(&bytes, &candidate.format)?;
+    // Store clean UTF-8 when the provider sent UTF-16 so mpv always reads it reliably.
+    let bytes = validate_content(&bytes, &candidate.format)?.into_owned();
     tokio::fs::create_dir_all(&dir).await?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -1708,6 +1913,128 @@ mod tests {
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gzip.write_all(&vec![b'a'; MAX_SUBTITLE_BYTES + 1]).unwrap();
         assert!(decompress(&gzip.finish().unwrap()).is_err());
+    }
+
+    fn encode_utf16(text: &str, order: Utf16Order, bom: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        let units = bom
+            .then_some(0xFEFF_u16)
+            .into_iter()
+            .chain(text.encode_utf16());
+        for unit in units {
+            match order {
+                Utf16Order::Little => out.extend_from_slice(&unit.to_le_bytes()),
+                Utf16Order::Big => out.extend_from_slice(&unit.to_be_bytes()),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn accepts_and_transcodes_utf16_srt_and_ass() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nHéllo — 你好\n";
+        let ass =
+            "[Script Info]\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Grüße\n";
+        for order in [Utf16Order::Little, Utf16Order::Big] {
+            let encoded = encode_utf16(srt, order, true);
+            assert_eq!(
+                &encoded[..2],
+                if order == Utf16Order::Little {
+                    &[0xFF, 0xFE]
+                } else {
+                    &[0xFE, 0xFF]
+                }
+            );
+            assert_eq!(
+                validate_content(&encoded, "srt").unwrap().as_ref(),
+                srt.as_bytes(),
+                "{order:?} SRT"
+            );
+            let encoded = encode_utf16(ass, order, true);
+            assert_eq!(
+                validate_content(&encoded, "ass").unwrap().as_ref(),
+                ass.as_bytes(),
+                "{order:?} ASS"
+            );
+            // BOM-less ASCII UTF-16 is recognised by its strict zero-high-byte pattern.
+            let ascii = "1\n00:00:01,000 --> 00:00:02,000\nHello there\n";
+            assert_eq!(
+                validate_content(&encode_utf16(ascii, order, false), "srt")
+                    .unwrap()
+                    .as_ref(),
+                ascii.as_bytes(),
+                "{order:?} BOM-less SRT"
+            );
+            // A dangling odd byte is dropped instead of panicking.
+            let mut odd = encode_utf16(srt, order, true);
+            odd.push(0x41);
+            assert_eq!(
+                validate_content(&odd, "srt").unwrap().as_ref(),
+                srt.as_bytes()
+            );
+            // UTF-16 that isn't a subtitle is still rejected.
+            assert!(
+                validate_content(&encode_utf16("just some text here", order, true), "srt").is_err()
+            );
+            assert!(validate_content(
+                &encode_utf16("<!DOCTYPE html><html>00:00 --> 1</html>", order, true),
+                "srt"
+            )
+            .is_err());
+        }
+        // Plain UTF-8 passes through without copying.
+        assert!(matches!(
+            validate_content(srt.as_bytes(), "srt").unwrap(),
+            Cow::Borrowed(_)
+        ));
+        // Truncated BOM-only payloads fail cleanly.
+        assert!(validate_content(&[0xFF, 0xFE], "srt").is_err());
+        assert!(validate_content(&[0xFE, 0xFF, 0x00], "srt").is_err());
+    }
+
+    #[test]
+    fn still_rejects_binary_payloads_with_nul_bytes() {
+        let cue = b"1\n00:00:01,000 --> 00:00:02,000\nHello\n";
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0\0\0\x01\0\x08\x06\0\0\0".to_vec();
+        png.extend_from_slice(cue);
+        assert!(validate_content(&png, "srt").is_err());
+        let mut elf = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x03\0\x3e\0\x01\0\0\0".to_vec();
+        elf.extend_from_slice(cue);
+        assert!(validate_content(&elf, "srt").is_err());
+        let stray = b"1\n00:00:01,000 --> 00:00:02,000\n\0Hello\0 world\n";
+        assert!(validate_content(stray, "srt").is_err());
+        let mut noise: Vec<u8> = (0..4096u32)
+            .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+            .collect();
+        noise[7] = 0;
+        noise.extend_from_slice(cue);
+        assert!(validate_content(&noise, "srt").is_err());
+        // A UTF-32 LE BOM is not mistaken for UTF-16 LE.
+        let mut utf32 = vec![0xFF, 0xFE, 0, 0];
+        for c in "1\n00:00:01,000 --> 00:00:02,000\nHi\n".chars() {
+            utf32.extend_from_slice(&(c as u32).to_le_bytes());
+        }
+        assert!(validate_content(&utf32, "srt").is_err());
+    }
+
+    #[test]
+    fn putio_partial_note_counts_results() {
+        assert_eq!(
+            putio_partial_note(1),
+            "Found 1 put.io subtitle; searching OpenSubtitles…"
+        );
+        assert_eq!(
+            putio_partial_note(3),
+            "Found 3 put.io subtitles; searching OpenSubtitles…"
+        );
+    }
+
+    #[test]
+    fn shared_clients_are_reused() {
+        assert!(http_client().is_ok());
+        assert!(http_client().is_ok());
+        assert!(stremio_http_client().is_ok());
+        assert!(bsplayer_http_client().is_ok());
     }
 
     #[test]

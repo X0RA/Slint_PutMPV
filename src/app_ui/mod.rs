@@ -177,27 +177,27 @@ pub(crate) fn install(app: &AppWindow, ctx: &UiCtx) {
                 let weak = weak.clone();
                 let artwork = artwork.clone();
                 rt.spawn(async move {
-                    // Bound concurrent requests and refresh each finished poster immediately.
-                    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+                    // Bound concurrent requests (the artwork client pools its connections).
+                    // Finished posters are coalesced: the first completion in a window schedules
+                    // one flush that patches only the affected rows, never a full rebuild.
+                    let sem = Arc::new(tokio::sync::Semaphore::new(6));
                     let mut jobs = tokio::task::JoinSet::new();
                     for path in queued {
                         let sem = sem.clone();
                         let artwork = artwork.clone();
                         let weak = weak.clone();
                         jobs.spawn(async move {
-                            let _permit = sem.acquire().await.unwrap();
+                            let permit = sem.acquire().await.unwrap();
                             let downloaded =
                                 self::media::download_posters(vec![path.clone()]).await;
-                            {
-                                let mut state = artwork.lock().unwrap();
-                                state.pending.remove(&path);
-                                if !downloaded {
-                                    state.failed.insert(path, std::time::Instant::now());
-                                } else {
-                                    state.failed.remove(&path);
-                                }
+                            drop(permit);
+                            let schedule_flush = artwork.lock().unwrap().complete(path, downloaded);
+                            if schedule_flush {
+                                tokio::time::sleep(self::media::ARTWORK_FLUSH_DELAY).await;
+                                let _ = weak.upgrade_in_event_loop(move |app| {
+                                    self::media::flush_completed_artwork(&app, &artwork);
+                                });
                             }
-                            let _ = weak.upgrade_in_event_loop(|app| app.invoke_media_refresh());
                         });
                     }
                     while jobs.join_next().await.is_some() {}

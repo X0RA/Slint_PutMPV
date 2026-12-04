@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { FileItem, PathSegment } from "../types.slint";
 import { Icon } from "../components/icons.slint";
@@ -94,8 +94,8 @@ component KebabMenu inherits Rectangle {
     in property <bool> is_folder: false;
     in property <bool> is_watched: false;
     in property <bool> trash_mode: false;
-    in property <int> item_id: -1;
-    callback action(name: string, id: int);
+    in property <string> item_id: "";
+    callback action(name: string, id: string);
     callback close();
 
     width: 220px;
@@ -172,7 +172,7 @@ component GridCard inherits Rectangle {
     in property <FileItem> item;
     in property <bool> selected: false;
     callback clicked();
-    callback menu_requested(id: int, item_type: string, anchor_abs_x: length, anchor_abs_y: length);
+    callback menu_requested(id: string, item_type: string, anchor_abs_x: length, anchor_abs_y: length);
 
     border-radius: 10px;
     border-width: 1px;
@@ -294,7 +294,7 @@ component GridCard inherits Rectangle {
 component DetailPanel inherits Rectangle {
     in property <FileItem> item;
     callback close();
-    callback play(id: int);
+    callback play(id: string);
 
     property <length> actions_height: root.item.is_media ? 92px : 50px;
 
@@ -440,7 +440,17 @@ export component FilesPage inherits FocusScope {
     in-out property <int> mode;
     in-out property <int> sort_index;
     in-out property <bool> sort_descending: true;
-    callback open_item(id: int, item_type: string);
+    in-out property <string> input_action;
+    in property <string> input_id;
+    in-out property <string> input_name;
+    callback input_submit(action: string, id: string, name: string);
+    function submit_name() {
+        if root.input_name != "" {
+            root.input_submit(root.input_action, root.input_id, root.input_name);
+            if root.input_action == "" { root.focus(); }
+        }
+    }
+    callback open_item(id: string, item_type: string);
     callback go_up();
     callback go_root();
     callback go_to_path(index: int);
@@ -450,26 +460,27 @@ export component FilesPage inherits FocusScope {
     callback query_changed();
     callback refresh_requested();
     callback close_detail();
-    callback menu_action(action: string, id: int);
+    callback menu_action(action: string, id: string);
     callback context_menu_action(action: string);
-    callback play_item(id: int);
+    callback play_item(id: string);
     in-out property <bool> trash_open;
     in-out property <int> trash_count;
     callback toggle_trash();
-    callback trash_action(action: string, id: int);
+    callback trash_action(action: string, id: string);
     callback empty_trash();
 
     focus-on-click: true;
     focus-on-tab-navigation: false;
 
     init => {
+        root.input_action = "";
         root.focus();
     }
 
     KeyBinding {
         keys: @keys(Control + K);
         activated => {
-            files_search.focus_input();
+            if root.input_action == "" { files_search.focus_input(); }
         }
     }
 
@@ -491,7 +502,7 @@ export component FilesPage inherits FocusScope {
     private property <bool> menu_open: false;
     private property <length> menu_x: 0px;
     private property <length> menu_y: 0px;
-    private property <int> menu_item_id: -1;
+    private property <string> menu_item_id: "";
     private property <string> menu_item_type: "";
     private property <bool> menu_item_watched: false;
     private property <bool> context_menu_open: false;
@@ -810,24 +821,28 @@ export component FilesPage inherits FocusScope {
                 }
             }
 
-            for item[index] in root.items : GridCard {
+            property <length> stride: root.grid_card_height + root.grid_gap;
+            property <int> first: max(0, floor(-self.viewport-y / self.stride)) * root.grid_columns;
+            property <int> capacity: (ceil(self.visible-height / self.stride) + 1) * root.grid_columns;
+            for slot in max(0, min(grid-view.capacity, root.items.length - grid-view.first)) : GridCard {
+                property <int> index: grid-view.first + slot;
                 width: root.grid_card_width;
                 height: root.grid_card_height;
                 x: Math.mod(index, root.grid_columns) * (root.grid_card_width + root.grid_gap);
                 y: Math.floor(index / max(root.grid_columns, 1)) * (root.grid_card_height + root.grid_gap);
-                item: item;
-                selected: root.detail_open && root.detail_item.id == item.id;
+                item: root.items[index];
+                selected: root.detail_open && root.detail_item.id == self.item.id;
                 clicked => {
                     root.dismiss_search_focus();
                     if (!root.trash_open) {
-                        root.open_item(item.id, item.item_type);
+                        root.open_item(self.item.id, self.item.item_type);
                     }
                 }
                 menu_requested(id, item_type, anchor_abs_x, anchor_abs_y) => {
                     root.dismiss_search_focus();
                     root.menu_item_id = id;
                     root.menu_item_type = item_type;
-                    root.menu_item_watched = item.is_watched;
+                    root.menu_item_watched = self.item.is_watched;
                     root.menu_x = max(8px, min(anchor_abs_x - root.absolute-position.x, root.width - 220px - 8px));
                     root.menu_y = min(anchor_abs_y - root.absolute-position.y, root.height - 380px);
                     root.menu_open = true;
@@ -835,12 +850,9 @@ export component FilesPage inherits FocusScope {
             }
         }
 
-        if (root.mode == 1) : list-view := ScrollView {
+        if (root.mode == 1) : list-pane := Rectangle {
             width: parent.width;
             height: parent.height;
-            viewport-width: self.visible-width;
-            viewport-height: max(self.visible-height, 44px + root.items.length * 44px);
-
             TouchArea {
                 width: parent.width;
                 height: parent.height;
@@ -888,137 +900,141 @@ export component FilesPage inherits FocusScope {
                 }
             }
 
-            for item[index] in root.items : Rectangle {
-                y: 44px + index * 44px;
+            ListView {
+                y: 44px;
                 width: parent.width;
-                height: 44px;
-                background: root.detail_open && root.detail_item.id == item.id ? Theme.accent_soft : (Math.mod(index, 2) == 0 ? #ffffff04 : Theme.bg);
-                border-width: 1px;
-                border-color: Theme.border;
-                border-bottom-left-radius: index == root.items.length - 1 ? 10px : 0px;
-                border-bottom-right-radius: index == root.items.length - 1 ? 10px : 0px;
+                height: min(max(0px, parent.height - self.y), root.items.length * 44px);
+                for item[index] in root.items : Rectangle {
+                    width: parent.width;
+                    height: 44px;
+                    background: root.detail_open && root.detail_item.id == item.id ? Theme.accent_soft : (Math.mod(index, 2) == 0 ? #ffffff04 : Theme.bg);
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-bottom-left-radius: index == root.items.length - 1 ? 10px : 0px;
+                    border-bottom-right-radius: index == root.items.length - 1 ? 10px : 0px;
 
-                row-touch := TouchArea {
-                    clicked => {
-                        root.dismiss_search_focus();
-                        if (!root.trash_open) {
-                            root.open_item(item.id, item.item_type);
+                    row-touch := TouchArea {
+                        clicked => {
+                            root.dismiss_search_focus();
+                            if (!root.trash_open) {
+                                root.open_item(item.id, item.item_type);
+                            }
                         }
                     }
-                }
 
-                Icon {
-                    x: 14px;
-                    y: 15px;
-                    name: item.item_type == "folder" ? "folder" : (item.kind == "movie" || item.kind == "tv" ? "film" : (item.kind == "music" ? "music" : (item.kind == "image" ? "image" : "document")));
-                    icon_size: 14px;
-                    tint: item.item_type == "folder" ? Theme.accent : Theme.text_dim;
-                }
-
-                HorizontalLayout {
-                    x: 36px;
-                    y: 0px;
-                    height: parent.height;
-                    width: parent.width - 384px;
-                    spacing: 8px;
-                    alignment: start;
-
-                    Text {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        text: item.name;
-                        color: Theme.text;
-                        font-size: 12.5px;
-                        font-family: Theme.ui_font;
-                        vertical-alignment: center;
-                        overflow: elide;
+                    Icon {
+                        x: 14px;
+                        y: 15px;
+                        name: item.item_type == "folder" ? "folder" : (item.kind == "movie" || item.kind == "tv" ? "film" : (item.kind == "music" ? "music" : (item.kind == "image" ? "image" : "document")));
+                        icon_size: 14px;
+                        tint: item.item_type == "folder" ? Theme.accent : Theme.text_dim;
                     }
 
-                    if (item.watch_badge_visible) : VerticalLayout {
-                        alignment: center;
+                    HorizontalLayout {
+                        x: 36px;
+                        y: 0px;
+                        height: parent.height;
+                        width: parent.width - 384px;
+                        spacing: 8px;
+                        alignment: start;
 
-                        Rectangle {
-                            border-radius: 5px;
-                            border-width: 1px;
-                            border-color: item.watch_badge_in_progress ? #f59e0b66 : #22c55e66;
-                            background: item.watch_badge_in_progress ? #f59e0b22 : #22c55e22;
-                            height: 18px;
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: item.name;
+                            color: Theme.text;
+                            font-size: 12.5px;
+                            font-family: Theme.ui_font;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
 
-                            HorizontalLayout {
-                                padding-left: 7px;
-                                padding-right: 7px;
-                                height: parent.height;
-                                alignment: center;
+                        if (item.watch_badge_visible) : VerticalLayout {
+                            alignment: center;
 
-                                Text {
-                                    text: item.watch_badge_in_progress ? "\{item.watch_badge_percent}% watched" : "Watched";
-                                    color: item.watch_badge_in_progress ? #fde047 : Theme.success;
-                                    font-size: 10px;
-                                    font-weight: 600;
-                                    font-family: Theme.ui_font;
-                                    vertical-alignment: center;
+                            Rectangle {
+                                border-radius: 5px;
+                                border-width: 1px;
+                                border-color: item.watch_badge_in_progress ? #f59e0b66 : #22c55e66;
+                                background: item.watch_badge_in_progress ? #f59e0b22 : #22c55e22;
+                                height: 18px;
+
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+                                    height: parent.height;
+                                    alignment: center;
+
+                                    Text {
+                                        text: item.watch_badge_in_progress ? "\{item.watch_badge_percent}% watched" : "Watched";
+                                        color: item.watch_badge_in_progress ? #fde047 : Theme.success;
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        font-family: Theme.ui_font;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                Text {
-                    x: parent.width - 344px;
-                    y: 12px;
-                    text: item.list_kind;
-                    color: Theme.text_dim;
-                    font-size: 11.5px;
-                    font-family: Theme.ui_font;
-                }
+                    Text {
+                        x: parent.width - 344px;
+                        y: 12px;
+                        text: item.list_kind;
+                        color: Theme.text_dim;
+                        font-size: 11.5px;
+                        font-family: Theme.ui_font;
+                    }
 
-                Text {
-                    x: parent.width - 220px;
-                    y: 12px;
-                    width: 84px;
-                    text: item.list_size;
-                    color: Theme.text_dim;
-                    font-size: 11px;
-                    font-family: Theme.mono_font;
-                }
+                    Text {
+                        x: parent.width - 220px;
+                        y: 12px;
+                        width: 84px;
+                        text: item.list_size;
+                        color: Theme.text_dim;
+                        font-size: 11px;
+                        font-family: Theme.mono_font;
+                    }
 
-                Text {
-                    x: parent.width - 126px;
-                    y: 12px;
-                    text: item.list_updated;
-                    color: Theme.text_dim;
-                    font-size: 11.5px;
-                    font-family: Theme.ui_font;
-                }
+                    Text {
+                        x: parent.width - 126px;
+                        y: 12px;
+                        text: item.list_updated;
+                        color: Theme.text_dim;
+                        font-size: 11.5px;
+                        font-family: Theme.ui_font;
+                    }
 
-                menu-button := Rectangle {
-                    x: parent.width - 32px;
-                    y: 11px;
-                    width: 20px;
-                    height: 20px;
-                    border-radius: 4px;
-                    background: menu-touch.has-hover ? Theme.surface_hi : transparent;
+                    menu-button := Rectangle {
+                        x: parent.width - 32px;
+                        y: 11px;
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 4px;
+                        background: menu-touch.has-hover ? Theme.surface_hi : transparent;
 
-                    Icon { x: 3px; y: 3px; name: "more"; icon_size: 14px; tint: Theme.text_mute; }
+                        Icon { x: 3px; y: 3px; name: "more"; icon_size: 14px; tint: Theme.text_mute; }
 
-                    menu-touch := TouchArea {
-                        clicked => {
-                            root.dismiss_search_focus();
-                            root.menu_item_id = item.id;
-                            root.menu_item_type = item.item_type;
-                            root.menu_item_watched = item.is_watched;
-                            root.menu_x = max(8px, min(self.absolute-position.x - root.absolute-position.x, root.width - 220px - 8px));
-                            root.menu_y = min(self.absolute-position.y + self.height + 6px - root.absolute-position.y, root.height - 380px);
-                            root.menu_open = true;
+                        menu-touch := TouchArea {
+                            clicked => {
+                                root.dismiss_search_focus();
+                                root.menu_item_id = item.id;
+                                root.menu_item_type = item.item_type;
+                                root.menu_item_watched = item.is_watched;
+                                root.menu_x = max(8px, min(self.absolute-position.x - root.absolute-position.x, root.width - 220px - 8px));
+                                root.menu_y = min(self.absolute-position.y + self.height + 6px - root.absolute-position.y, root.height - 380px);
+                                root.menu_open = true;
+                            }
                         }
                     }
-                }
 
-                if index > 0 : Rectangle {
-                    y: 0px;
-                    width: parent.width;
-                    height: 1px;
-                    background: root.detail_open && root.detail_item.id == item.id ? Theme.accent_soft : (Math.mod(index, 2) == 0 ? #ffffff04 : Theme.bg);
+                    if index > 0 : Rectangle {
+                        y: 0px;
+                        width: parent.width;
+                        height: 1px;
+                        background: root.detail_open && root.detail_item.id == item.id ? Theme.accent_soft : (Math.mod(index, 2) == 0 ? #ffffff04 : Theme.bg);
+                    }
                 }
             }
         }
@@ -1164,4 +1180,62 @@ export component FilesPage inherits FocusScope {
             }
         }
     }
+    if root.input_action != "" : FocusScope {
+        width: root.width;
+        height: root.height;
+        init => { editor.focus(); editor.select-all(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.input_action = "";
+                root.focus();
+                return accept;
+            }
+            reject
+        }
+        Rectangle { background: #00000099; }
+        TouchArea { clicked => { root.input_action = ""; root.focus(); } }
+        Rectangle {
+            width: min(420px, parent.width - 32px);
+            height: 160px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.surface;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.border;
+            TouchArea {}
+            Text {
+                x: 20px; y: 18px;
+                text: root.input_action == "rename" ? "Rename" : "New Folder";
+                font-family: Theme.ui_font; font-size: 18px; color: Theme.text;
+            }
+            Rectangle {
+                x: 20px; y: 55px; width: parent.width - 40px; height: 36px;
+                background: Theme.bg; border-radius: 6px;
+                border-color: Theme.accent; border-width: 1px;
+                if root.input_name == "" : Text {
+                    x: 10px; height: parent.height; vertical-alignment: center;
+                    text: "Folder name"; color: Theme.text_mute;
+                }
+                editor := TextInput {
+                    x: 10px; width: parent.width - 20px; height: parent.height;
+                    single-line: true; vertical-alignment: center;
+                    font-family: Theme.ui_font; color: Theme.text;
+                    text <=> root.input_name;
+                    accepted => { root.submit_name(); }
+                }
+            }
+            HorizontalLayout {
+                x: 20px; y: 108px; width: parent.width - 40px;
+                height: 32px; spacing: 8px; alignment: end;
+                ButtonChip { label: "Cancel"; clicked => { root.input_action = ""; root.focus(); } }
+                ButtonChip {
+                    primary: true; enabled: root.input_name != "";
+                    label: root.input_action == "rename" ? "Rename" : "Create";
+                    clicked => { root.submit_name(); }
+                }
+            }
+        }
+    }
+
 }

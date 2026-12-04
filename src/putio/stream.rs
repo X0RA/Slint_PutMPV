@@ -20,5 +20,9 @@ pub async fn resolve_play_url(
 }
 
 pub fn fallback_mp4_stream_url(token: &str, file_id: u64) -> String {
-    format!("https://api.put.io/v2/files/{file_id}/mp4/stream?oauth_token={token}")
+    // mpv opens this URL directly without our Authorization header. Keep it out of logs.
+    let mut url = reqwest::Url::parse(&format!("https://api.put.io/v2/files/{file_id}/mp4/stream"))
+        .expect("valid put.io endpoint");
+    url.query_pairs_mut().append_pair("oauth_token", token);
+    url.into()
 }

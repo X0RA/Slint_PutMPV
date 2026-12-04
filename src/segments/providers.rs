@@ -37,7 +37,9 @@ impl Service {
     pub fn new(tmdb: Arc<TMDBAPI>) -> Self {
         Self {
             http: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(8))
+                .tcp_nodelay(true)
                 .user_agent("PutMPV/1.0")
                 .build()
                 .expect("segment HTTP client"),

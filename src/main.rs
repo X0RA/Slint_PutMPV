@@ -143,12 +143,10 @@ fn main() -> Result<()> {
             });
         });
     }
-    // The initial remote pull happens inside auth::run_startup before it
-    // flips to the Files view, so the user can't kick off playback against
-    // stale local state. No fire-and-forget pull here.
     app_ui::auth::run_startup(&app, &ctx.services, &ctx.state, &ctx.services.rt);
 
     app.run()?;
+    ctx.embedded_player.stop();
     ctx.embedded_player.flush_settings();
     ctx.services.watch_sync.shutdown_blocking();
     ctx.services.watchlist_sync.shutdown_blocking();

@@ -6,7 +6,7 @@ use libmpv2::{mpv_format as format, Mpv};
 use libmpv2_sys as sys;
 use serde_json::Value;
 
-fn check(code: i32) -> Result<()> {
+pub(super) fn check(code: i32) -> Result<()> {
     if code < 0 {
         // SAFETY: mpv returns a static, null-terminated description for every code.
         let description = unsafe { CStr::from_ptr(sys::mpv_error_string(code)) };
@@ -137,9 +137,116 @@ pub fn strings(mpv: &Mpv, name: &str) -> Result<Vec<String>> {
         .collect()
 }
 
+/// One `track-list` entry, read with a single native node query instead of
+/// ~10 synchronous property reads per track.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackEntry {
+    pub kind: String,
+    pub id: i64,
+    pub selected: bool,
+    pub default: bool,
+    pub forced: bool,
+    pub external: bool,
+    pub external_filename: Option<String>,
+    pub lang: Option<String>,
+    pub title: Option<String>,
+    pub codec: Option<String>,
+}
+
+fn non_empty(map: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+    map.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+fn flag(map: &serde_json::Map<String, Value>, key: &str) -> bool {
+    map.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+pub fn parse_track_list(value: &Value) -> Vec<TrackEntry> {
+    let Some(entries) = value.as_array() else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let map = entry.as_object()?;
+            Some(TrackEntry {
+                kind: non_empty(map, "type")?,
+                id: map.get("id").and_then(Value::as_i64)?,
+                selected: flag(map, "selected"),
+                default: flag(map, "default"),
+                forced: flag(map, "forced"),
+                external: flag(map, "external"),
+                external_filename: non_empty(map, "external-filename"),
+                lang: non_empty(map, "lang"),
+                title: non_empty(map, "title"),
+                codec: non_empty(map, "codec"),
+            })
+        })
+        .collect()
+}
+
+pub fn track_list(mpv: &Mpv) -> Result<Vec<TrackEntry>> {
+    Ok(parse_track_list(&get(mpv, "track-list")?))
+}
+
+/// `(title, start time)` pairs; entries without a time are skipped.
+pub fn parse_chapter_list(value: &Value) -> Vec<(String, f64)> {
+    let Some(entries) = value.as_array() else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .take(1024)
+        .filter_map(|entry| {
+            let map = entry.as_object()?;
+            let time = map.get("time").and_then(Value::as_f64)?;
+            Some((non_empty(map, "title").unwrap_or_default(), time))
+        })
+        .collect()
+}
+
+pub fn chapter_list(mpv: &Mpv) -> Result<Vec<(String, f64)>> {
+    Ok(parse_chapter_list(&get(mpv, "chapter-list")?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_track_and_chapter_lists_from_native_nodes() {
+        let tracks = serde_json::json!([
+            {"id": 1, "type": "video", "selected": true, "codec": "h264"},
+            {"id": 2, "type": "audio", "selected": true, "default": true, "lang": "jpn", "codec": "aac"},
+            {"id": 3, "type": "sub", "forced": true, "external": true,
+             "external-filename": "/tmp/a.srt", "lang": "", "title": "Signs"},
+            {"type": "sub"},
+            "garbage"
+        ]);
+        let parsed = parse_track_list(&tracks);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[1].kind, "audio");
+        assert!(parsed[1].selected && parsed[1].default);
+        assert_eq!(parsed[1].lang.as_deref(), Some("jpn"));
+        assert_eq!(parsed[2].lang, None);
+        assert_eq!(parsed[2].title.as_deref(), Some("Signs"));
+        assert!(parsed[2].forced && parsed[2].external);
+        assert_eq!(parsed[2].external_filename.as_deref(), Some("/tmp/a.srt"));
+        assert!(parse_track_list(&Value::Null).is_empty());
+
+        let chapters = serde_json::json!([
+            {"title": "Intro", "time": 0.0},
+            {"time": 90.5},
+            {"title": "No time"}
+        ]);
+        assert_eq!(
+            parse_chapter_list(&chapters),
+            vec![("Intro".to_string(), 0.0), (String::new(), 90.5)]
+        );
+    }
 
     #[test]
     fn native_shader_list_round_trips_special_paths_and_empty_list() {

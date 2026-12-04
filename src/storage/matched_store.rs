@@ -1,11 +1,12 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::{config_dir, read_json, write_atomic};
+use super::{config_dir, read_json_or_quarantine, write_atomic_compact};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct MatchedData {
@@ -21,22 +22,54 @@ pub struct MatchedData {
     pub tv_scraped_at: HashMap<String, i64>,
 }
 
+#[derive(Debug, Default)]
+struct CachedMatched {
+    data: MatchedData,
+    mtime: Option<SystemTime>,
+}
+
 #[derive(Debug)]
 pub struct MatchedStore {
     path: PathBuf,
-    access: Mutex<()>,
+    access: Mutex<CachedMatched>,
+}
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
 }
 
 impl MatchedStore {
     pub fn load() -> Result<Self> {
         let path = config_dir()?.join("matched.json");
-        if read_json::<MatchedData>(&path)?.is_none() {
-            write_atomic(&path, &MatchedData::default())?;
+        let data = read_json_or_quarantine(&path)?;
+        if !path.exists() {
+            write_atomic_compact(&path, &data)?;
         }
+        let mtime = file_mtime(&path);
         Ok(Self {
             path,
-            access: Mutex::new(()),
+            access: Mutex::new(CachedMatched { data, mtime }),
         })
+    }
+
+    fn reload_if_changed(&self, cached: &mut CachedMatched) -> Result<()> {
+        let current = file_mtime(&self.path);
+        if current.is_some() && current != cached.mtime {
+            cached.data = read_json_or_quarantine(&self.path)?;
+            cached.mtime = current;
+        }
+        Ok(())
+    }
+
+    fn mutate(&self, f: impl FnOnce(&mut MatchedData)) -> Result<()> {
+        let mut guard = self.access.lock().unwrap();
+        self.reload_if_changed(&mut guard)?;
+        let mut data = guard.data.clone();
+        f(&mut data);
+        write_atomic_compact(&self.path, &data)?;
+        guard.data = data;
+        guard.mtime = file_mtime(&self.path);
+        Ok(())
     }
 
     pub fn path(&self) -> PathBuf {
@@ -44,12 +77,11 @@ impl MatchedStore {
     }
 
     pub fn insert_movie(&self, file_id: &str, movie_id: i32) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        let mut data = self.read_data()?;
-        data.movies.insert(file_id.to_string(), movie_id);
-        data.movie_scraped_at
-            .insert(file_id.to_string(), now_unix_millis());
-        self.save_data(&data)
+        self.mutate(|data| {
+            data.movies.insert(file_id.to_string(), movie_id);
+            data.movie_scraped_at
+                .insert(file_id.to_string(), now_unix_millis());
+        })
     }
 
     pub fn insert_tv_with_source(
@@ -58,49 +90,43 @@ impl MatchedStore {
         episode_id: i32,
         source: &str,
     ) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        let mut data = self.read_data()?;
-        data.tv.insert(file_id.to_string(), episode_id);
-        data.tv_source
-            .insert(file_id.to_string(), source.to_string());
-        data.tv_scraped_at
-            .insert(file_id.to_string(), now_unix_millis());
-        self.save_data(&data)
+        self.mutate(|data| {
+            data.tv.insert(file_id.to_string(), episode_id);
+            data.tv_source
+                .insert(file_id.to_string(), source.to_string());
+            data.tv_scraped_at
+                .insert(file_id.to_string(), now_unix_millis());
+        })
     }
 
     pub fn delete_movie(&self, file_id: &str) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        let mut data = self.read_data()?;
-        data.movies.remove(file_id);
-        data.movie_scraped_at.remove(file_id);
-        self.save_data(&data)
+        self.mutate(|data| {
+            data.movies.remove(file_id);
+            data.movie_scraped_at.remove(file_id);
+        })
     }
 
     pub fn delete_tv(&self, file_id: &str) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        let mut data = self.read_data()?;
-        data.tv.remove(file_id);
-        data.tv_source.remove(file_id);
-        data.tv_scraped_at.remove(file_id);
-        self.save_data(&data)
+        self.mutate(|data| {
+            data.tv.remove(file_id);
+            data.tv_source.remove(file_id);
+            data.tv_scraped_at.remove(file_id);
+        })
     }
 
     pub fn get_matched_snapshot(&self) -> Result<MatchedData> {
-        let _access = self.access.lock().unwrap();
-        self.read_data()
+        let mut guard = self.access.lock().unwrap();
+        self.reload_if_changed(&mut guard)?;
+        Ok(guard.data.clone())
     }
 
     pub fn clear(&self) -> Result<()> {
-        let _access = self.access.lock().unwrap();
-        self.save_data(&MatchedData::default())
-    }
-
-    fn read_data(&self) -> Result<MatchedData> {
-        Ok(read_json::<MatchedData>(&self.path)?.unwrap_or_default())
-    }
-
-    fn save_data(&self, data: &MatchedData) -> Result<()> {
-        write_atomic(&self.path, data)
+        let mut guard = self.access.lock().unwrap();
+        let empty = MatchedData::default();
+        write_atomic_compact(&self.path, &empty)?;
+        guard.data = empty;
+        guard.mtime = file_mtime(&self.path);
+        Ok(())
     }
 }
 
@@ -120,7 +146,7 @@ mod tests {
         let dir = tempfile_path("matched_concurrent");
         let store = std::sync::Arc::new(MatchedStore {
             path: dir.join("matched.json"),
-            access: Mutex::new(()),
+            access: Mutex::default(),
         });
         let threads: Vec<_> = (1..=16)
             .map(|id| {
@@ -139,7 +165,7 @@ mod tests {
         let dir = tempfile_path("matched_store_insert");
         let store = MatchedStore {
             path: dir.join("matched.json"),
-            access: Mutex::new(()),
+            access: Mutex::default(),
         };
 
         store.insert_movie("10", 100).unwrap();

@@ -1,7 +1,10 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{watch, Semaphore};
+use tokio::task::JoinSet;
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -11,8 +14,125 @@ use crate::metadata::tmdb::{Season, TMDBAPI};
 use crate::metadata::tvmaze::TVMazeAPI;
 use crate::storage::matched_store::{MatchedData, MatchedStore};
 
+type SharedResult<T> = std::result::Result<T, String>;
+type Flights<T> = Mutex<HashMap<String, watch::Receiver<Option<SharedResult<T>>>>>;
+
+#[derive(Debug)]
+pub(super) struct PendingRequests<T>(Arc<Flights<T>>);
+
+impl<T> Default for PendingRequests<T> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
+}
+
+pub(super) struct RequestOwner<T> {
+    pending: Arc<Flights<T>>,
+    key: String,
+    sender: watch::Sender<Option<SharedResult<T>>>,
+}
+
+impl<T> Drop for RequestOwner<T> {
+    fn drop(&mut self) {
+        self.pending.lock().unwrap().remove(&self.key);
+    }
+}
+
+impl<T: Clone> RequestOwner<T> {
+    pub(super) fn finish(self, result: &Result<T>) {
+        self.sender
+            .send_replace(Some(result.as_ref().cloned().map_err(|e| e.to_string())));
+    }
+}
+
+impl<T: Clone> PendingRequests<T> {
+    pub(super) fn claim(
+        &self,
+        key: &str,
+    ) -> std::result::Result<RequestOwner<T>, watch::Receiver<Option<SharedResult<T>>>> {
+        let mut pending = self.0.lock().unwrap();
+        if let Some(receiver) = pending.get(key) {
+            return Err(receiver.clone());
+        }
+        let (sender, receiver) = watch::channel(None);
+        pending.insert(key.to_owned(), receiver);
+        Ok(RequestOwner {
+            pending: self.0.clone(),
+            key: key.to_owned(),
+            sender,
+        })
+    }
+
+    pub(super) async fn run(&self, key: &str, fetch: impl Future<Output = Result<T>>) -> Result<T> {
+        loop {
+            match self.claim(key) {
+                Ok(owner) => {
+                    let result = fetch.await;
+                    owner.finish(&result);
+                    return result;
+                }
+                Err(receiver) => {
+                    if let Some(result) = wait_for_request_opt(receiver).await {
+                        return result;
+                    }
+                    // The previous owner was cancelled before finishing; loop to re-claim.
+                }
+            }
+        }
+    }
+}
+
+pub(super) async fn wait_for_request_opt<T: Clone>(
+    mut receiver: watch::Receiver<Option<SharedResult<T>>>,
+) -> Option<Result<T>> {
+    let result = receiver.wait_for(Option::is_some).await.ok()?;
+    Some(result.as_ref().unwrap().clone().map_err(anyhow::Error::msg))
+}
+
+// Limit both the number of spawned tasks and concurrent upstream requests.
+pub(super) async fn bounded_map<I, F, Fut, T>(
+    permits: &Arc<Semaphore>,
+    inputs: I,
+    mut fetch: F,
+) -> Vec<T>
+where
+    I: IntoIterator,
+    F: FnMut(I::Item) -> Fut,
+    Fut: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let mut tasks = JoinSet::new();
+    let mut results = Vec::new();
+    let mut inputs = inputs.into_iter().enumerate();
+    loop {
+        while tasks.len() < 6 {
+            let Some((index, input)) = inputs.next() else {
+                break;
+            };
+            let future = fetch(input);
+            let permits = permits.clone();
+            tasks.spawn(async move {
+                let _permit = permits
+                    .acquire_owned()
+                    .await
+                    .expect("metadata semaphore open");
+                (index, future.await)
+            });
+        }
+        let Some(result) = tasks.join_next().await else {
+            break;
+        };
+        if let Ok(value) = result {
+            results.push(value);
+        }
+    }
+    results.sort_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, value)| value).collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct MetadataAPI {
+    permits: Arc<Semaphore>,
     matched: Arc<MatchedStore>,
     tmdb: Arc<TMDBAPI>,
     tvmaze: Arc<TVMazeAPI>,
@@ -27,6 +147,7 @@ impl MetadataAPI {
         imdb: Arc<ImdbRatingsAPI>,
     ) -> Self {
         Self {
+            permits: Arc::new(Semaphore::new(6)),
             matched,
             tmdb,
             tvmaze,
@@ -37,12 +158,12 @@ impl MetadataAPI {
     /// Optional IMDb ratings for movies. Failures are logged and otherwise ignored.
     /// Returns true when a stored rating changed.
     pub async fn refresh_imdb_movie_ratings(&self, movie_ids: &[i32]) -> bool {
-        let mut ids = Vec::new();
-        for id in movie_ids.iter().copied().filter(|id| *id > 0) {
-            if let Ok(details) = self.tmdb.get_movie_details(id).await {
-                ids.push(details.imdb_id);
-            }
-        }
+        let ids = self
+            .movie_details(movie_ids)
+            .await
+            .into_iter()
+            .map(|m| m.imdb_id)
+            .collect::<Vec<_>>();
         self.refresh_imdb_ratings(&ids).await
     }
 
@@ -61,20 +182,27 @@ impl MetadataAPI {
             .copied()
             .filter(|s| *s >= 0)
             .collect::<BTreeSet<_>>();
-        for season in uniq {
-            let Ok(details) = self.tmdb.get_tv_season_details(series_id, season).await else {
-                continue;
-            };
-            for ep in &details.episodes {
-                if let Ok(ext) = self
-                    .tmdb
-                    .get_tv_episode_external_ids(series_id, season, ep.episode_number)
+        let episodes = self
+            .season_details(series_id, uniq)
+            .await
+            .into_iter()
+            .flat_map(|(season, details)| {
+                details
+                    .episodes
+                    .into_iter()
+                    .map(move |ep| (season, ep.episode_number))
+            });
+        let external_ids = bounded_map(&self.permits, episodes, |(season, episode)| {
+            let tmdb = self.tmdb.clone();
+            async move {
+                tmdb.get_tv_episode_external_ids(series_id, season, episode)
                     .await
-                {
-                    ids.extend(ext.imdb_id);
-                }
+                    .ok()
+                    .and_then(|ext| ext.imdb_id)
             }
-        }
+        })
+        .await;
+        ids.extend(external_ids.into_iter().flatten());
         self.refresh_imdb_ratings(&ids).await
     }
 
@@ -89,14 +217,42 @@ impl MetadataAPI {
         }
     }
 
-    pub async fn seed_movies(&self, movie_ids: &[i32]) -> Result<usize> {
-        let mut ok = 0;
-        for id in movie_ids.iter().copied().filter(|id| *id > 0) {
-            if self.tmdb.get_movie_details(id).await.is_ok() {
-                ok += 1;
+    async fn movie_details(&self, ids: &[i32]) -> Vec<super::tmdb::MovieDetails> {
+        bounded_map(
+            &self.permits,
+            ids.iter().copied().filter(|id| *id > 0),
+            |id| {
+                let tmdb = self.tmdb.clone();
+                async move { tmdb.get_movie_details(id).await }
+            },
+        )
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    async fn season_details(
+        &self,
+        series_id: i32,
+        seasons: BTreeSet<i32>,
+    ) -> Vec<(i32, super::tmdb::TVSeasonDetails)> {
+        bounded_map(&self.permits, seasons, |season| {
+            let tmdb = self.tmdb.clone();
+            async move {
+                tmdb.get_tv_season_details(series_id, season)
+                    .await
+                    .map(|details| (season, details))
             }
-        }
-        Ok(ok)
+        })
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    pub async fn seed_movies(&self, movie_ids: &[i32]) -> Result<usize> {
+        Ok(self.movie_details(movie_ids).await.len())
     }
 
     pub async fn seed_tv(&self, series_id: i32, seasons: &[i32]) -> Result<usize> {
@@ -109,18 +265,7 @@ impl MetadataAPI {
             .copied()
             .filter(|s| *s >= 0)
             .collect::<BTreeSet<_>>();
-        let mut ok = 0;
-        for season in uniq {
-            if self
-                .tmdb
-                .get_tv_season_details(series_id, season)
-                .await
-                .is_ok()
-            {
-                ok += 1;
-            }
-        }
-        Ok(ok)
+        Ok(self.season_details(series_id, uniq).await.len())
     }
 
     pub async fn seed_tvmaze(&self, show_id: i32, seasons: &[i32]) -> Result<usize> {
@@ -143,11 +288,7 @@ impl MetadataAPI {
             .filter_map(|it| (it.season >= 0).then_some(it.season))
             .collect::<BTreeSet<_>>();
         let mut season_lookup = HashMap::<i32, HashMap<i32, i32>>::new();
-        for season in needed {
-            let details = match self.tmdb.get_tv_season_details(series_id, season).await {
-                Ok(details) => details,
-                Err(_) => continue,
-            };
+        for (season, details) in self.season_details(series_id, needed).await {
             season_lookup.insert(
                 season,
                 details
@@ -217,13 +358,9 @@ impl MetadataAPI {
             needed.insert(season);
         }
         let mut lookup = HashMap::<i32, HashMap<i32, i32>>::new();
-        for season in &needed {
-            let details = match self.tmdb.get_tv_season_details(series_id, *season).await {
-                Ok(details) => details,
-                Err(_) => continue,
-            };
+        for (season, details) in self.season_details(series_id, needed.clone()).await {
             lookup.insert(
-                *season,
+                season,
                 details
                     .episodes
                     .into_iter()
@@ -361,6 +498,24 @@ pub struct AbsoluteEpisodeResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn concurrent_calls_share_one_fetch_and_can_retry_after_failure() {
+        use std::cell::Cell;
+        let pending = PendingRequests::default();
+        let calls = Cell::new(0);
+        let fetch = || async {
+            calls.set(calls.get() + 1);
+            tokio::task::yield_now().await;
+            Err::<i32, _>(anyhow!("upstream unavailable"))
+        };
+        let (first, second) =
+            tokio::join!(pending.run("movie", fetch()), pending.run("movie", fetch()));
+        assert_eq!(first.unwrap_err().to_string(), "upstream unavailable");
+        assert_eq!(second.unwrap_err().to_string(), "upstream unavailable");
+        assert_eq!(calls.get(), 1);
+        assert_eq!(pending.run("movie", async { Ok(1) }).await.unwrap(), 1);
+    }
 
     #[test]
     fn tmdb_absolute_ranges_are_cumulative() {

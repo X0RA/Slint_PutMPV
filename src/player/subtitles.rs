@@ -39,6 +39,20 @@ impl Session {
     }
 }
 
+/// Show `candidates` as the search results and remember them for selection.
+fn publish_candidates(app: &AppWindow, session: &mut Session, candidates: Vec<Candidate>) {
+    let rows: Vec<_> = candidates
+        .iter()
+        .map(|c| PlayerTrack {
+            id: c.id.as_str().into(),
+            name: c.name.as_str().into(),
+            detail: format!("{} · {}", c.language, c.source).into(),
+        })
+        .collect();
+    session.candidates = candidates;
+    app.set_player_subtitle_search_results(ModelRc::from(Rc::new(VecModel::from(rows))));
+}
+
 pub(super) fn reset_ui(app: &AppWindow) {
     app.set_player_subtitle_search_results(ModelRc::default());
     app.set_player_subtitle_search_busy(false);
@@ -153,9 +167,30 @@ pub(super) fn register(
                         }
                     });
                 };
-                let result =
-                    provider::search(&client, &token, file_id, original_url, context, progress)
-                        .await;
+                // put.io answers long before the external providers; show its candidates right
+                // away while the search keeps running (busy stays set).
+                let partial = |candidates: Vec<Candidate>, note: String| {
+                    let state = state.clone();
+                    let _ = weak.upgrade_in_event_loop(move |app| {
+                        let mut playback = state.lock().unwrap();
+                        let session = &mut playback.subtitles;
+                        if !session.matches(epoch, request) {
+                            return;
+                        }
+                        publish_candidates(&app, session, candidates);
+                        app.set_player_subtitle_search_status(note.into());
+                    });
+                };
+                let result = provider::search_progressive(
+                    &client,
+                    &token,
+                    file_id,
+                    original_url,
+                    context,
+                    progress,
+                    partial,
+                )
+                .await;
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     let mut playback = state.lock().unwrap();
                     let session = &mut playback.subtitles;
@@ -166,20 +201,16 @@ pub(super) fn register(
                     app.set_player_subtitle_search_busy(false);
                     match result {
                         Ok(result) => {
-                            let rows: Vec<_> = result
-                                .candidates
-                                .iter()
-                                .map(|c| PlayerTrack {
-                                    id: c.id.as_str().into(),
-                                    name: c.name.as_str().into(),
-                                    detail: format!("{} · {}", c.language, c.source).into(),
-                                })
-                                .collect();
-                            session.candidates = result.candidates;
-                            app.set_player_subtitle_search_results(ModelRc::from(Rc::new(
-                                VecModel::from(rows),
-                            )));
+                            // The final list already contains (and deduplicates) the put.io
+                            // candidates published early, so it replaces them wholesale.
+                            publish_candidates(&app, session, result.candidates);
                             app.set_player_subtitle_search_status(result.note.into());
+                        }
+                        Err(_) if !session.candidates.is_empty() => {
+                            // Keep the early put.io results usable if the rest failed.
+                            app.set_player_subtitle_search_status(
+                                "Showing put.io subtitles; other providers are unavailable.".into(),
+                            );
                         }
                         Err(error) => {
                             app.set_player_subtitle_search_error(true);
@@ -204,9 +235,11 @@ pub(super) fn register(
         });
         let session = &mut playback.subtitles;
         let Some(candidate) = session.candidates.iter().find(|c| c.id == id.as_str()).cloned() else { return; };
+        // Selecting an early put.io result cancels any search still running in the background.
         session.cancel();
         session.downloading = true;
         let (epoch, request) = (session.epoch, session.request);
+        app.set_player_subtitle_search_busy(false);
         app.set_player_subtitle_download_id(id);
         app.set_player_subtitle_search_error(false);
         app.set_player_subtitle_search_status("Downloading subtitle…".into());
@@ -233,7 +266,13 @@ pub(super) fn register(
                 match loaded {
                     Ok(path) => {
                         let _ = engine.set_sub_visibility(app.get_player_subtitle_render_mode() == 0);
+                        // `read_tracks` is a single native track-list read; refresh the cached
+                        // metadata here too (the state lock is already held, so the locking
+                        // `read_tracks_cached` helper can't be used) so track-choice recording
+                        // sees the newly added external subtitle.
                         let tracks = read_tracks(engine.mpv());
+                        playback.subtitle_meta = tracks.subtitle_meta.clone();
+                        playback.audio_meta = tracks.audio_meta.clone();
                         playback.track_selection_rev =
                             playback.track_selection_rev.wrapping_add(1);
                         playback.last_subtitle_track = Some(tracks.selected_subtitle.clone());

@@ -10,6 +10,10 @@ const USER_AGENT: &str = "PutMPV/1.0";
 pub enum ApiError {
     #[error("response exceeds the size limit")]
     TooLarge,
+    #[error("folder listing exceeded the pagination limit")]
+    PaginationLimit,
+    #[error("folder task failed: {0}")]
+    FolderTask(#[from] tokio::task::JoinError),
     #[error("unauthorized")]
     Unauthorized,
     #[error("http {0}: {1}")]
@@ -35,6 +39,9 @@ impl PutioClient {
     pub fn new() -> Self {
         let http = Client::builder()
             .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_nodelay(true)
             .user_agent(USER_AGENT)
             .build()
             .expect("reqwest client build");

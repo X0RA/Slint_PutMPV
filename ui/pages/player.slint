@@ -117,7 +117,6 @@ export component PlayerPage inherits FocusScope {
 
     changed settings_open => {
         if root.settings_open {
-            click-timer.stop();
             root.playlist_open = false;
             controls.close_menus();
             root.reveal_controls();
@@ -207,18 +206,6 @@ export component PlayerPage inherits FocusScope {
         image-fit: contain;
     }
 
-    click-timer := Timer {
-        interval: 250ms;
-        running: false;
-        triggered => {
-            click-timer.running = false;
-            root.focus();
-            root.reveal_controls();
-            controls.close_menus();
-            root.toggle_play();
-        }
-    }
-
     video-touch := TouchArea {
         x: 0px;
         y: 0px;
@@ -229,11 +216,16 @@ export component PlayerPage inherits FocusScope {
                 root.reveal_controls();
             }
         }
+        // Toggle immediately instead of waiting out a double-click delay.
+        // TouchArea also reports the second click of a double-click, which
+        // toggles playback back, so a double-click only changes fullscreen.
         clicked => {
-            click-timer.start();
+            root.focus();
+            root.reveal_controls();
+            controls.close_menus();
+            root.toggle_play();
         }
         double-clicked => {
-            click-timer.stop();
             root.focus();
             root.reveal_controls();
             controls.close_menus();

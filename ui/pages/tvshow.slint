@@ -168,7 +168,7 @@ export component TvShowPage inherits Rectangle {
     private property <length> episode-still-w: compact ? 100px : 128px;
     private property <length> episode-action-w: compact ? 156px : 236px;
 
-    ScrollView {
+    page := ScrollView {
         width: parent.width;
         height: parent.height;
         viewport-width: self.visible-width;
@@ -535,7 +535,15 @@ export component TvShowPage inherits Rectangle {
                     width: content-w;
                     spacing: 12px;
 
-                    for ep[idx] in root.episodes: Rectangle {
+                    // The page scrolls as one surface (hero, seasons and episodes together), so
+                    // rows keep their place in the layout; what is windowed is the heavy content.
+                    // Rows more than a screen away from the viewport drop their still image and
+                    // guest-star strip (a nested Flickable of portraits). Both sit in fixed-size
+                    // slots, so the page height never changes while scrolling.
+                    for ep[idx] in root.episodes: episode-row := Rectangle {
+                        property <length> page-top: self.absolute-position.y - page.absolute-position.y;
+                        property <bool> near-viewport: self.page-top + self.height > -page.visible-height && self.page-top < page.visible-height * 2;
+
                         width: parent.width;
                         background: Theme.surface;
                         border-radius: Theme.radius_lg;
@@ -562,7 +570,7 @@ export component TvShowPage inherits Rectangle {
                                     border-width: 1px;
                                     border-color: Theme.border;
 
-                                    if ep.still.width > 0 : Image {
+                                    if ep.still.width > 0 && episode-row.near-viewport : Image {
                                         width: parent.width;
                                         height: parent.height;
                                         source: ep.still;
@@ -729,16 +737,23 @@ export component TvShowPage inherits Rectangle {
                                     font-family: Theme.ui_font;
                                 }
 
-                                Flickable {
+                                // Fixed-height slot; the strip itself only exists near the viewport.
+                                Rectangle {
                                     height: 120px;
-                                    viewport-width: parent.width;
+                                    background: transparent;
 
-                                    HorizontalLayout {
-                                        spacing: 10px;
-                                        alignment: start;
+                                    if episode-row.near-viewport : Flickable {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        viewport-width: parent.width;
 
-                                        for credit[idx] in ep.credits: EpisodeCreditCard {
-                                            credit: credit;
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            alignment: start;
+
+                                            for credit[idx] in ep.credits: EpisodeCreditCard {
+                                                credit: credit;
+                                            }
                                         }
                                     }
                                 }

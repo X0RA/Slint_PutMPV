@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::api::PendingRequests;
 use anyhow::{anyhow, Result};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,8 @@ const BASE_URL: &str = "https://api.tvmaze.com";
 
 #[derive(Debug, Clone)]
 pub struct TVMazeAPI {
+    permits: Arc<tokio::sync::Semaphore>,
+    pending: Arc<PendingRequests<Value>>,
     http: Client,
     cache: Arc<TVMazeStore>,
 }
@@ -23,11 +26,18 @@ pub struct TVMazeAPI {
 impl TVMazeAPI {
     pub fn new(cache: Arc<TVMazeStore>) -> Self {
         let http = Client::builder()
+            .tcp_nodelay(true)
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .user_agent("PutMPV/1.0")
             .build()
             .expect("reqwest client build");
-        Self { http, cache }
+        Self {
+            permits: Arc::new(tokio::sync::Semaphore::new(6)),
+            pending: Arc::default(),
+            http,
+            cache,
+        }
     }
 
     pub fn get_cache_snapshot(&self) -> Result<TVMazeCache> {
@@ -35,8 +45,13 @@ impl TVMazeAPI {
     }
 
     pub async fn search_shows(&self, query: &str) -> Result<Vec<TVMazeSearchResult>> {
+        let params = [("q", query.to_string())];
         let data = self
-            .request_json("/search/shows", &[("q", query.to_string())])
+            .pending
+            .run(
+                &format!("search/{query}"),
+                self.request_json("/search/shows", &params),
+            )
             .await?;
         Ok(serde_json::from_value(data)?)
     }
@@ -59,6 +74,21 @@ impl TVMazeAPI {
             .await
     }
 
+    async fn season_episodes(
+        &self,
+        seasons: Vec<(i32, i32)>,
+    ) -> Vec<Result<(i32, Vec<TVMazeEpisode>)>> {
+        super::api::bounded_map(&self.permits, seasons, |(number, id)| {
+            let api = self.clone();
+            async move {
+                api.get_season_episodes(id)
+                    .await
+                    .map(|episodes| (number, episodes))
+            }
+        })
+        .await
+    }
+
     pub async fn resolve_tv_episodes_by_file_id(
         &self,
         show_id: i32,
@@ -77,12 +107,13 @@ impl TVMazeAPI {
             .filter_map(|it| (it.season > 0).then_some(it.season))
             .collect::<BTreeSet<_>>();
         let mut season_lookup = HashMap::<i32, HashMap<i32, i32>>::new();
-        for season_num in needed {
-            let Some(season_id) = season_num_to_id.get(&season_num).copied() else {
-                continue;
-            };
-            let episodes = self.get_season_episodes(season_id).await?;
-            season_lookup.insert(season_num, numbered_episode_lookup(&episodes));
+        let seasons = needed
+            .into_iter()
+            .filter_map(|number| Some((number, *season_num_to_id.get(&number)?)))
+            .collect();
+        for result in self.season_episodes(seasons).await {
+            let (number, episodes) = result?;
+            season_lookup.insert(number, numbered_episode_lookup(&episodes));
         }
         let mut result = HashMap::new();
         for item in items {
@@ -116,8 +147,9 @@ impl TVMazeAPI {
 
         let mut ranges = Vec::new();
         let mut cumulative = 0;
-        for season in regular {
-            let episodes = self.get_season_episodes(season.id).await?;
+        let seasons = regular.into_iter().map(|s| (s.number, s.id)).collect();
+        for result in self.season_episodes(seasons).await {
+            let (season_number, episodes) = result?;
             let mut numbered = episodes
                 .into_iter()
                 .filter(|ep| ep.number > 0)
@@ -130,7 +162,7 @@ impl TVMazeAPI {
             let end = cumulative + numbered.len() as i32;
             cumulative = end;
             ranges.push(AbsoluteRange {
-                season_number: season.number,
+                season_number,
                 start_abs: start,
                 end_abs: end,
                 episodes: numbered,
@@ -173,16 +205,16 @@ impl TVMazeAPI {
             .copied()
             .filter(|s| *s > 0)
             .collect::<BTreeSet<_>>();
-        let mut ok = 0;
-        for season_num in uniq {
-            let Some(season_id) = season_num_to_id.get(&season_num).copied() else {
-                continue;
-            };
-            if self.get_season_episodes(season_id).await.is_ok() {
-                ok += 1;
-            }
-        }
-        Ok(ok)
+        let seasons = uniq
+            .into_iter()
+            .filter_map(|number| Some((number, *season_num_to_id.get(&number)?)))
+            .collect();
+        Ok(self
+            .season_episodes(seasons)
+            .await
+            .into_iter()
+            .flatten()
+            .count())
     }
 
     async fn cached_request<T: serde::de::DeserializeOwned>(
@@ -196,8 +228,19 @@ impl TVMazeAPI {
                 return Ok(parsed);
             }
         }
-        let data = self.request_json(endpoint, params).await?;
-        self.cache.set_cached_data(cache_key, data.clone())?;
+        let data = self
+            .pending
+            .run(cache_key, async {
+                if let Some(data) = self.cache.get_cached_data(cache_key) {
+                    if serde_json::from_value::<T>(data.clone()).is_ok() {
+                        return Ok(data);
+                    }
+                }
+                let data = self.request_json(endpoint, params).await?;
+                self.cache.set_cached_data(cache_key, data.clone())?;
+                Ok(data)
+            })
+            .await?;
         Ok(serde_json::from_value(data)?)
     }
 

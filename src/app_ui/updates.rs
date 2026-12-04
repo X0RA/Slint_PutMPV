@@ -1,5 +1,5 @@
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 #[cfg(windows)]
 use anyhow::anyhow;
 use anyhow::{bail, Context, Result};
-use reqwest::header::{ACCEPT, USER_AGENT};
+use reqwest::header::ACCEPT;
 use semver::Version;
 use serde::Deserialize;
 #[cfg(windows)]
@@ -199,7 +199,7 @@ struct CheckState {
 async fn check_latest(current_version: &str) -> Result<CheckState> {
     let current = parse_version(current_version)
         .with_context(|| format!("current version '{current_version}' is not valid semver"))?;
-    let release = fetch_latest_release(current_version).await?;
+    let release = fetch_latest_release().await?;
     let latest = parse_version(&release.tag_name).with_context(|| {
         format!(
             "latest release tag '{}' is not valid semver",
@@ -244,16 +244,25 @@ async fn check_latest(current_version: &str) -> Result<CheckState> {
     })
 }
 
-async fn fetch_latest_release(current_version: &str) -> Result<GitHubRelease> {
+fn update_client() -> Result<&'static reqwest::Client> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
     let client = reqwest::Client::builder()
-        .user_agent(format!("PutMPV/{current_version}"))
+        .user_agent(concat!("PutMPV/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10))
+        .tcp_nodelay(true)
         .timeout(Duration::from_secs(30))
         .build()
         .context("failed to build HTTP client")?;
-    let response = client
+    Ok(CLIENT.get_or_init(|| client))
+}
+
+async fn fetch_latest_release() -> Result<GitHubRelease> {
+    let response = update_client()?
         .get(LATEST_RELEASE_URL)
         .header(ACCEPT, "application/vnd.github+json")
-        .header(USER_AGENT, format!("PutMPV/{current_version}"))
         .send()
         .await
         .context("failed to contact GitHub")?;
@@ -403,13 +412,9 @@ async fn download_installer(version: &str, installer_url: &str) -> Result<PathBu
         .await
         .with_context(|| format!("failed to create {}", dir.display()))?;
     let path = dir.join(format!("PutMPV-{version}-Setup.exe"));
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .context("failed to build HTTP client")?;
-    let response = client
+    let response = update_client()?
         .get(installer_url)
-        .header(USER_AGENT, format!("PutMPV/{version}"))
+        .timeout(Duration::from_secs(120))
         .send()
         .await
         .context("failed to download installer")?;

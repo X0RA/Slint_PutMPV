@@ -3,6 +3,7 @@
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
+use anyhow::{anyhow, bail, Result};
 use glow::HasContext;
 
 pub struct Texture {
@@ -13,15 +14,61 @@ pub struct Texture {
     pub gl: Rc<glow::Context>,
 }
 
+/// Framebuffer/viewport state shared with Slint's FemtoVG renderer.
+///
+/// libmpv binds its target with `glBindFramebuffer(GL_FRAMEBUFFER, ..)`, which
+/// replaces both the read and draw bindings, and it changes the viewport. Restore
+/// everything so FemtoVG never renders into (or reads from) our private FBO.
+struct SavedFramebufferState {
+    draw: Option<glow::NativeFramebuffer>,
+    read: Option<glow::NativeFramebuffer>,
+    viewport: [i32; 4],
+}
+
+impl SavedFramebufferState {
+    unsafe fn capture(gl: &glow::Context) -> Self {
+        let draw = NonZeroU32::new(gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING) as u32)
+            .map(glow::NativeFramebuffer);
+        let read = NonZeroU32::new(gl.get_parameter_i32(glow::READ_FRAMEBUFFER_BINDING) as u32)
+            .map(glow::NativeFramebuffer);
+        let mut viewport = [0i32; 4];
+        gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
+        Self {
+            draw,
+            read,
+            viewport,
+        }
+    }
+
+    unsafe fn restore(&self, gl: &glow::Context) {
+        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, self.draw);
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, self.read);
+        let [x, y, w, h] = self.viewport;
+        gl.viewport(x, y, w, h);
+    }
+}
+
 impl Texture {
-    pub unsafe fn new(gl: &Rc<glow::Context>, width: u32, height: u32) -> Self {
+    /// Allocate an RGBA texture with a complete framebuffer attached.
+    ///
+    /// All GL bindings touched here are restored before returning, on success
+    /// and on failure, and partially created objects are deleted on failure.
+    pub unsafe fn new(gl: &Rc<glow::Context>, width: u32, height: u32) -> Result<Self> {
+        let width = width.max(1);
+        let height = height.max(1);
         let fbo = gl
             .create_framebuffer()
-            .expect("unable to create framebuffer");
+            .map_err(|e| anyhow!("unable to create framebuffer: {e}"))?;
+        let texture = match gl.create_texture() {
+            Ok(texture) => texture,
+            Err(e) => {
+                gl.delete_framebuffer(fbo);
+                bail!("unable to create texture: {e}");
+            }
+        };
 
-        let texture = gl.create_texture().expect("unable to create texture");
-
-        let saved_tex = gl.get_parameter_i32(glow::TEXTURE_BINDING_2D) as u32;
+        let saved_tex = NonZeroU32::new(gl.get_parameter_i32(glow::TEXTURE_BINDING_2D) as u32)
+            .map(glow::NativeTexture);
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
 
         let old_unpack_align = gl.get_parameter_i32(glow::UNPACK_ALIGNMENT);
@@ -72,58 +119,52 @@ impl Texture {
         gl.pixel_store_i32(glow::UNPACK_SKIP_PIXELS, old_unpack_skip_px);
         gl.pixel_store_i32(glow::UNPACK_SKIP_ROWS, old_unpack_skip_rows);
 
-        // Attach texture to FBO
-        let saved_fbo = gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING) as u32;
+        // Attach the texture through the draw binding only, so the read binding
+        // FemtoVG may rely on is never disturbed.
+        let saved = SavedFramebufferState::capture(gl);
         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fbo));
         gl.framebuffer_texture_2d(
-            glow::FRAMEBUFFER,
+            glow::DRAW_FRAMEBUFFER,
             glow::COLOR_ATTACHMENT0,
             glow::TEXTURE_2D,
             Some(texture),
             0,
         );
-        debug_assert_eq!(
-            gl.check_framebuffer_status(glow::FRAMEBUFFER),
-            glow::FRAMEBUFFER_COMPLETE
-        );
+        let status = gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER);
+        saved.restore(gl);
+        gl.bind_texture(glow::TEXTURE_2D, saved_tex);
 
-        // Restore bindings
-        let saved_fbo_native = std::num::NonZeroU32::new(saved_fbo).map(glow::NativeFramebuffer);
-        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, saved_fbo_native);
+        if status != glow::FRAMEBUFFER_COMPLETE {
+            gl.delete_framebuffer(fbo);
+            gl.delete_texture(texture);
+            bail!("video framebuffer {width}x{height} is incomplete (status {status:#x})");
+        }
 
-        let saved_tex_native = std::num::NonZeroU32::new(saved_tex).map(glow::NativeTexture);
-        gl.bind_texture(glow::TEXTURE_2D, saved_tex_native);
-
-        Self {
+        Ok(Self {
             texture,
             fbo,
             width,
             height,
             gl: gl.clone(),
-        }
+        })
     }
 
-    /// Bind our FBO, run callback, then restore the previous FBO.
+    /// Bind our FBO, run callback, then restore the previous framebuffer state.
     pub unsafe fn with_texture_as_active_fbo<R>(&self, callback: impl FnOnce() -> R) -> R {
-        let saved_fbo = self.gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING) as u32;
+        let saved = SavedFramebufferState::capture(&self.gl);
         self.gl
             .bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.fbo));
         let result = callback();
-        let saved_native = std::num::NonZeroU32::new(saved_fbo).map(glow::NativeFramebuffer);
-        self.gl
-            .bind_framebuffer(glow::DRAW_FRAMEBUFFER, saved_native);
+        saved.restore(&self.gl);
         result
     }
 
     pub fn raw_fbo_id(&self) -> i32 {
-        // glow::NativeFramebuffer is a newtype over NonZeroU32
-        // SAFETY: NativeFramebuffer is repr(transparent) NonZeroU32
-        unsafe { std::mem::transmute::<glow::NativeFramebuffer, NonZeroU32>(self.fbo).get() as i32 }
+        self.fbo.0.get() as i32
     }
 
     pub fn raw_texture_id(&self) -> NonZeroU32 {
-        // SAFETY: NativeTexture is repr(transparent) NonZeroU32
-        unsafe { std::mem::transmute::<glow::NativeTexture, NonZeroU32>(self.texture) }
+        self.texture.0
     }
 }
 

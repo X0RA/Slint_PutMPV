@@ -4,7 +4,7 @@ version = "1.0.0"
 edition = "2021"
 
 [dependencies]
-slint = { version = "1.16", default-features = false, features = [
+slint = { version = "=1.17.1", default-features = false, features = [
     "std",
     "compat-1-2",
     "backend-winit-wayland",
@@ -12,9 +12,9 @@ slint = { version = "1.16", default-features = false, features = [
     "raw-window-handle-06",
 ] }
 # Must track the slint version exactly; this crate does not follow semver.
-i-slint-backend-winit = "1.16"
+i-slint-backend-winit = "=1.17.1"
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart", "http2", "gzip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "5"
@@ -61,7 +61,7 @@ windows-sys = { version = "0.61", features = [
 raw-window-handle = "0.6"
 
 [build-dependencies]
-slint-build = "1.16"
+slint-build = "=1.17.1"
 winres = "0.1"
 
 [profile.release]

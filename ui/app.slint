@@ -226,7 +226,7 @@ export component AppWindow inherits Window {
     callback code_copy();
     callback code_continue();
     callback logout();
-    callback files_open_item(id: int, item_type: string);
+    callback files_open_item(id: string, item_type: string);
     callback files_go_up();
     callback files_go_root();
     callback files_go_to_path(index: int);
@@ -236,10 +236,14 @@ export component AppWindow inherits Window {
     callback files_query_changed();
     callback files_refresh();
     callback files_close_detail();
-    callback files_menu_action(action: string, id: int);
+    callback files_menu_action(action: string, id: string);
+    callback files_input_submit(action: string, id: string, name: string);
+    in-out property <string> files_input_action;
+    in-out property <string> files_input_id;
+    in-out property <string> files_input_name;
     callback files_context_menu_action(action: string);
     callback files_trash_toggled();
-    callback files_trash_action(action: string, id: int);
+    callback files_trash_action(action: string, id: string);
     callback files_trash_empty();
     callback metadata_toggle_item(id: int);
     callback metadata_toggle_expand(id: int);
@@ -482,6 +486,10 @@ export component AppWindow inherits Window {
         refresh_requested => { root.files_refresh(); }
         close_detail => { root.files_close_detail(); }
         menu_action(action, id) => { root.files_menu_action(action, id); }
+        input_action <=> root.files_input_action;
+        input_id: root.files_input_id;
+        input_name <=> root.files_input_name;
+        input_submit(action, id, name) => { root.files_input_submit(action, id, name); }
         context_menu_action(action) => { root.files_context_menu_action(action); }
         play_item(id) => { root.files_menu_action("play", id); }
         toggle_trash => { root.files_trash_toggled(); }

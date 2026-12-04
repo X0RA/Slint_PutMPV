@@ -68,17 +68,8 @@ pub(super) fn load(
     if playback.segments.path == path && (playback.segments.duration - duration).abs() < 0.5 {
         return;
     }
-    let chapters: Vec<_> = (0..mpv
-        .get_property::<i64>("chapter-list/count")
-        .unwrap_or(0)
-        .clamp(0, 1024))
-        .filter_map(|i| {
-            Some((
-                get_string(mpv, &format!("chapter-list/{i}/title")).unwrap_or_default(),
-                get_f64(mpv, &format!("chapter-list/{i}/time"))?,
-            ))
-        })
-        .collect();
+    // One native node read instead of two property reads per chapter.
+    let chapters = mpv_nodes::chapter_list(mpv).unwrap_or_default();
     let local = markers::chapters(&chapters, duration);
     playback.segments.reset();
     playback.segments.duration = duration;

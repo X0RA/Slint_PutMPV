@@ -172,10 +172,18 @@ pub(crate) fn install(app: &AppWindow, services: &Services) {
         app.set_movie_credits_busy(cached_credits.is_none());
         // Optional IMDb rating; the media refresh also updates the open movie item.
         let imdb_weak = weak.clone();
+        let imdb_generation = generation.clone();
+        let imdb_file = file_id.clone();
         let metadata_api = metadata_api.clone();
         rt.spawn(async move {
             if metadata_api.refresh_imdb_movie_ratings(&[movie_id]).await {
-                let _ = imdb_weak.upgrade_in_event_loop(|app| app.invoke_media_refresh());
+                let _ = imdb_weak.upgrade_in_event_loop(move |app| {
+                    if imdb_generation.load(Ordering::Relaxed) == request
+                        && app.get_movie_item().file_id == imdb_file
+                    {
+                        app.invoke_media_refresh();
+                    }
+                });
             }
         });
         let weak = weak.clone();

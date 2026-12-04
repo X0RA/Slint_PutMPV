@@ -65,12 +65,16 @@ export component PlayerPlaylistPanel inherits Rectangle {
     height: 100%;
     clip: true;
     background: transparent;
+    // Closed and done animating: skip the clipped full-window layer and the
+    // faded backdrop entirely instead of compositing them every video frame.
+    visible: root.open || backdrop.opacity > 0 || panel.x < root.width;
 
     backdrop := Rectangle {
         width: 100%;
         height: 100%;
         background: #000000a3;
         opacity: root.open ? 1 : 0;
+        visible: self.opacity > 0;
 
         backdrop-ta := TouchArea {
             enabled: root.open;

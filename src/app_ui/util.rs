@@ -1,7 +1,5 @@
 //! Pure helpers for formatting and settings mapping (no Slint window types).
 
-use tracing::warn;
-
 pub(crate) fn format_size(bytes: u64) -> String {
     let b = bytes as f64;
     const KB: f64 = 1024.0;
@@ -28,10 +26,10 @@ pub(crate) fn format_updated(ts: &Option<String>) -> String {
     if s.len() < 10 {
         return s.clone();
     }
-    let date = &s[..10];
+    let date: String = s.chars().take(10).collect();
     let parts: Vec<&str> = date.split('-').collect();
     if parts.len() != 3 {
-        return date.to_string();
+        return date;
     }
     let year = parts[0];
     let month: usize = parts[1].parse().unwrap_or(0);
@@ -44,13 +42,6 @@ pub(crate) fn format_updated(ts: &Option<String>) -> String {
         .copied()
         .unwrap_or("???");
     format!("{m} {day:02}, {year}")
-}
-
-pub(crate) fn truncate_id(id: u64) -> i32 {
-    if id > i32::MAX as u64 {
-        warn!("put.io id {id} exceeds i32::MAX; truncating");
-    }
-    (id & 0x7FFF_FFFF) as i32
 }
 
 pub(crate) fn stable_i32_id(value: &str) -> i32 {

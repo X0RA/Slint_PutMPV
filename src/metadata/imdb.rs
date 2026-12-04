@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::api::PendingRequests;
 use anyhow::{anyhow, Result};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
@@ -18,6 +19,7 @@ const MAX_AGE_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone)]
 pub struct ImdbRatingsAPI {
+    pending: Arc<PendingRequests<bool>>,
     http: Client,
     store: Arc<ImdbStore>,
 }
@@ -35,11 +37,17 @@ struct RatingResponse {
 impl ImdbRatingsAPI {
     pub fn new(store: Arc<ImdbStore>) -> Self {
         let http = Client::builder()
+            .tcp_nodelay(true)
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(15))
             .user_agent("PutMPV/1.0")
             .build()
             .expect("reqwest client build");
-        Self { http, store }
+        Self {
+            pending: Arc::default(),
+            http,
+            store,
+        }
     }
 
     /// Fetches ratings that are missing or older than a day. Returns true when
@@ -51,15 +59,64 @@ impl ImdbRatingsAPI {
             return Ok(false);
         }
         let mut changed = false;
-        for batch in stale.chunks(BATCH_SIZE) {
-            let fetched = self.fetch_batch(batch).await?;
-            changed |= fetched.iter().any(|(id, new)| {
-                cache
-                    .ratings
-                    .get(id)
-                    .is_none_or(|old| old.rating != new.rating || old.votes != new.votes)
-            });
-            self.store.set_ratings(fetched)?;
+        let mut pending_batches: Vec<Vec<String>> =
+            stale.chunks(BATCH_SIZE).map(|c| c.to_vec()).collect();
+        while let Some(batch) = pending_batches.pop() {
+            let mut owners = Vec::new();
+            let mut waiters = Vec::new();
+            for id in &batch {
+                match self.pending.claim(id) {
+                    Ok(owner) => owners.push((id.clone(), owner)),
+                    Err(receiver) => waiters.push((id.clone(), receiver)),
+                }
+            }
+            if !owners.is_empty() {
+                // Another refresh may have finished between the initial snapshot and claim.
+                let current = self.store.get_cache_snapshot()?;
+                let owned_ids = owners.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+                let missing = stale_ids(&current, &owned_ids, now_unix());
+                let result = async {
+                    let fetched = if missing.is_empty() {
+                        HashMap::new()
+                    } else {
+                        self.fetch_batch(&missing).await?
+                    };
+                    let changes = fetched
+                        .iter()
+                        .filter_map(|(id, new)| {
+                            current
+                                .ratings
+                                .get(id)
+                                .is_none_or(|old| {
+                                    old.rating != new.rating || old.votes != new.votes
+                                })
+                                .then(|| id.clone())
+                        })
+                        .collect::<BTreeSet<_>>();
+                    self.store.set_ratings(fetched)?;
+                    Ok::<_, anyhow::Error>(changes)
+                }
+                .await;
+                for (id, owner) in owners {
+                    owner.finish(
+                        &result
+                            .as_ref()
+                            .map(|changes| changes.contains(&id))
+                            .map_err(|e| anyhow!("{e}")),
+                    );
+                }
+                changed |= !result?.is_empty();
+            }
+            let mut retry = Vec::new();
+            for (id, waiter) in waiters {
+                match super::api::wait_for_request_opt(waiter).await {
+                    Some(res) => changed |= res?,
+                    None => retry.push(id),
+                }
+            }
+            if !retry.is_empty() {
+                pending_batches.push(retry);
+            }
         }
         Ok(changed)
     }

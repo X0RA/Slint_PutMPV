@@ -1,10 +1,13 @@
 //! Media library page: poster cache, movie/show grids, and Slint callbacks.
 
 use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
-use slint::{ComponentHandle, Model, VecModel};
+use slint::{ComponentHandle, Model, SharedString, VecModel};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tokio::runtime::Runtime;
 use tracing::warn;
@@ -24,12 +27,26 @@ use super::ratings::{imdb_label, show_imdb_id, tmdb_label};
 use super::state::UiState;
 use super::toast::{self, ToastKind};
 use super::util::{format_runtime, make_initials};
-use super::{Services, VIEW_FILES, VIEW_TV_SHOW};
+use super::{Services, VIEW_FILES, VIEW_MEDIA, VIEW_TV_SHOW};
+
+/// Completed artwork downloads are applied in batches this far apart, so a burst of finished
+/// posters patches the visible rows once instead of rebuilding the library per poster.
+pub(crate) const ARTWORK_FLUSH_DELAY: Duration = Duration::from_millis(100);
+/// While the media page is hidden, finished posters wait; this is how often we check for a return.
+const ARTWORK_RETURN_POLL: Duration = Duration::from_millis(250);
+/// Decoded artwork kept alive on the UI thread. Slint's own image cache is only a few MB, which
+/// a single page of posters overflows, so without this every refresh re-decodes every JPEG.
+const IMAGE_CACHE_CAPACITY: usize = 256;
+const ARTWORK_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(crate) struct ArtworkState {
     pub pending: HashSet<String>,
     pub failed: HashMap<String, std::time::Instant>,
+    /// Artwork paths whose download finished (successfully or not) but are not yet on screen.
+    pub completed: Vec<String>,
+    /// True while a delayed flush of `completed` is already on its way to the UI thread.
+    pub flush_scheduled: bool,
 }
 
 impl ArtworkState {
@@ -38,11 +55,23 @@ impl ArtworkState {
             && self
                 .failed
                 .get(path)
-                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(60))
+                .is_none_or(|at| at.elapsed() >= ARTWORK_RETRY_DELAY)
     }
 
     fn is_loading(&self, path: &str) -> bool {
         !path.is_empty() && (self.pending.contains(path) || self.can_queue(path))
+    }
+
+    /// Records a finished download. Returns true when the caller should schedule a flush.
+    pub fn complete(&mut self, path: String, downloaded: bool) -> bool {
+        self.pending.remove(&path);
+        if downloaded {
+            self.failed.remove(&path);
+        } else {
+            self.failed.insert(path.clone(), std::time::Instant::now());
+        }
+        self.completed.push(path);
+        !std::mem::replace(&mut self.flush_scheduled, true)
     }
 }
 
@@ -71,6 +100,76 @@ pub(crate) fn collect_tree_file_ids(node: &DirectoryNode, ids: &mut HashSet<Stri
     }
 }
 
+/// One walk over the tree: file ids, upload times, and a fingerprint of everything the
+/// filename parser looks at (so its output can be reused while the tree is unchanged).
+fn scan_tree(
+    node: &DirectoryNode,
+    ids: &mut HashSet<String>,
+    created_at: &mut HashMap<String, String>,
+    fingerprint: &mut impl Hasher,
+) {
+    if let Some(dir) = &node.file {
+        dir.id.hash(fingerprint);
+        dir.name.hash(fingerprint);
+    }
+    node.files.len().hash(fingerprint);
+    for file in &node.files {
+        file.id.hash(fingerprint);
+        file.name.hash(fingerprint);
+        file.size.hash(fingerprint);
+        file.file_type.hash(fingerprint);
+        file.content_type.hash(fingerprint);
+        file.extension.hash(fingerprint);
+        let id = file.id.to_string();
+        created_at.insert(id.clone(), file.created_at.clone().unwrap_or_default());
+        ids.insert(id);
+    }
+    node.children.len().hash(fingerprint);
+    for child in &node.children {
+        scan_tree(child, ids, created_at, fingerprint);
+    }
+}
+
+/// The parts of `fileparser::parse_directory_tree` the unmatched banner needs.
+struct ParsedTreeSummary {
+    movie_file_ids: Vec<String>,
+    show_episode_file_ids: Vec<Vec<String>>,
+}
+
+thread_local! {
+    /// Regex parsing the whole tree is the slowest part of a refresh; it only depends on the tree.
+    static PARSED_TREE: RefCell<Option<(u64, Rc<ParsedTreeSummary>)>> = const { RefCell::new(None) };
+}
+
+fn parsed_tree_summary(fingerprint: u64, root: &DirectoryNode) -> Rc<ParsedTreeSummary> {
+    if let Some(hit) = PARSED_TREE.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .filter(|(key, _)| *key == fingerprint)
+            .map(|(_, summary)| summary.clone())
+    }) {
+        return hit;
+    }
+    let lib = fileparser::parse_directory_tree(root);
+    let summary = Rc::new(ParsedTreeSummary {
+        movie_file_ids: lib.movies.iter().map(|m| m.file_id.clone()).collect(),
+        show_episode_file_ids: lib
+            .shows
+            .values()
+            .map(|show| {
+                show.seasons
+                    .values()
+                    .flat_map(|s| s.episodes.iter())
+                    .map(|ep| ep.file_id.clone())
+                    .collect()
+            })
+            .collect(),
+    });
+    PARSED_TREE.with(|cache| *cache.borrow_mut() = Some((fingerprint, summary.clone())));
+    summary
+}
+
 fn artwork_filename(path: &str) -> Option<String> {
     if path.starts_with("https://") || path.starts_with("http://") {
         use sha2::{Digest, Sha256};
@@ -91,39 +190,129 @@ fn artwork_url(path: &str, size: &str) -> String {
     }
 }
 
+/// The poster cache directory, created once instead of on every lookup.
+fn artwork_cache_dir() -> Option<&'static Path> {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(dir) = DIR.get() {
+        return Some(dir.as_path());
+    }
+    let dir = crate::storage::poster_cache_dir().ok()?;
+    Some(DIR.get_or_init(|| dir).as_path())
+}
+
 pub(crate) fn poster_cache_path(poster_path: &str) -> Option<std::path::PathBuf> {
     let filename = artwork_filename(poster_path)?;
-    Some(crate::storage::poster_cache_dir().ok()?.join(filename))
+    Some(artwork_cache_dir()?.join(filename))
 }
 
 /// Cache path for w1280 images (stored in an `hd/` subdirectory).
 fn poster_cache_path_hd(poster_path: &str) -> Option<std::path::PathBuf> {
     let filename = artwork_filename(poster_path)?;
-    Some(
-        crate::storage::poster_cache_dir()
-            .ok()?
-            .join("hd")
-            .join(filename),
-    )
+    Some(artwork_cache_dir()?.join("hd").join(filename))
+}
+
+/// Small LRU keyed by file path; entries are invalidated when the file's size or mtime changes.
+struct BoundedLru<V> {
+    capacity: usize,
+    clock: u64,
+    entries: HashMap<PathBuf, LruEntry<V>>,
+}
+
+struct LruEntry<V> {
+    value: V,
+    stamp: (Option<SystemTime>, u64),
+    last_used: u64,
+}
+
+impl<V: Clone> BoundedLru<V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            clock: 0,
+            entries: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, path: &Path, stamp: (Option<SystemTime>, u64)) -> Option<V> {
+        self.clock += 1;
+        let clock = self.clock;
+        let stale = match self.entries.get_mut(path) {
+            Some(entry) if entry.stamp == stamp => {
+                entry.last_used = clock;
+                return Some(entry.value.clone());
+            }
+            Some(_) => true,
+            None => false,
+        };
+        if stale {
+            self.entries.remove(path);
+        }
+        None
+    }
+
+    fn insert(&mut self, path: PathBuf, stamp: (Option<SystemTime>, u64), value: V) {
+        self.clock += 1;
+        if !self.entries.contains_key(&path) && self.entries.len() >= self.capacity {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(
+            path,
+            LruEntry {
+                value,
+                stamp,
+                last_used: self.clock,
+            },
+        );
+    }
+
+    fn remove(&mut self, path: &Path) {
+        self.entries.remove(path);
+    }
+}
+
+thread_local! {
+    static IMAGE_CACHE: RefCell<BoundedLru<slint::Image>> =
+        RefCell::new(BoundedLru::new(IMAGE_CACHE_CAPACITY));
+}
+
+/// Decode an image file once and reuse it until it falls out of the LRU or changes on disk.
+fn load_image_cached(path: &Path) -> Option<slint::Image> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => meta,
+        _ => {
+            IMAGE_CACHE.with(|cache| cache.borrow_mut().remove(path));
+            return None;
+        }
+    };
+    let stamp = (meta.modified().ok(), meta.len());
+    if let Some(image) = IMAGE_CACHE.with(|cache| cache.borrow_mut().get(path, stamp)) {
+        return Some(image);
+    }
+    let image = slint::Image::load_from_path(path).ok()?;
+    IMAGE_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .insert(path.to_path_buf(), stamp, image.clone())
+    });
+    Some(image)
 }
 
 pub(crate) fn load_cached_poster(poster_path: &str) -> Option<slint::Image> {
-    let path = poster_cache_path(poster_path)?;
-    path.is_file()
-        .then(|| slint::Image::load_from_path(&path).ok())
-        .flatten()
+    load_image_cached(&poster_cache_path(poster_path)?)
 }
 
 /// Load a backdrop at w1280 quality; falls back to w342 if not yet cached.
 pub(crate) fn load_cached_backdrop(poster_path: &str) -> Option<slint::Image> {
-    if let Some(path) = poster_cache_path_hd(poster_path) {
-        if path.is_file() {
-            if let Ok(img) = slint::Image::load_from_path(&path) {
-                return Some(img);
-            }
-        }
-    }
-    load_cached_poster(poster_path)
+    poster_cache_path_hd(poster_path)
+        .and_then(|path| load_image_cached(&path))
+        .or_else(|| load_cached_poster(poster_path))
 }
 
 // Publish complete files so a UI refresh cannot decode a half-written image.
@@ -144,38 +333,60 @@ fn write_artwork(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// One pooled client for all artwork, so keep-alive connections to the image CDN are reused
+/// instead of paying a fresh TCP + TLS handshake per poster.
+fn artwork_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(8)
+            .tcp_nodelay(true)
+            .user_agent("PutMPV/1.0")
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+/// Fetch `url` into `cache_path`, writing the file on a blocking worker.
+async fn fetch_artwork(url: &str, cache_path: PathBuf, timeout: Duration) -> Result<(), String> {
+    let resp = artwork_http_client()
+        .get(url)
+        .timeout(timeout)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| format!("fetch failed: {e}"))?;
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("reading bytes failed: {e}"))?;
+    let display = cache_path.display().to_string();
+    tokio::task::spawn_blocking(move || write_artwork(&cache_path, &bytes))
+        .await
+        .map_err(|e| format!("cache write task failed: {e}"))?
+        .map_err(|e| format!("writing {display} failed: {e}"))
+}
+
+async fn artwork_exists(path: &Path) -> bool {
+    tokio::fs::try_exists(path).await.unwrap_or(false)
+}
+
 pub(crate) async fn download_posters(poster_paths: Vec<String>) -> bool {
     let mut downloaded = false;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .user_agent("PutMPV/1.0")
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
     for poster_path in &poster_paths {
         let Some(cache_path) = poster_cache_path(poster_path) else {
             continue;
         };
-        if cache_path.exists() {
+        if artwork_exists(&cache_path).await {
             continue;
         }
         let url = artwork_url(poster_path, "w342");
-        match client
-            .get(&url)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-        {
-            Ok(resp) => match resp.bytes().await {
-                Ok(bytes) => {
-                    if let Err(e) = write_artwork(&cache_path, &bytes) {
-                        warn!("Failed to write poster cache {}: {e}", cache_path.display());
-                    } else {
-                        downloaded = true;
-                    }
-                }
-                Err(e) => warn!("Failed to read poster bytes for {poster_path}: {e}"),
-            },
-            Err(e) => warn!("Failed to fetch poster {poster_path}: {e}"),
+        match fetch_artwork(&url, cache_path, Duration::from_secs(30)).await {
+            Ok(()) => downloaded = true,
+            Err(e) => warn!("Poster {poster_path}: {e}"),
         }
     }
     downloaded
@@ -186,33 +397,285 @@ pub(crate) async fn download_backdrop_hd(poster_path: String) {
     let Some(cache_path) = poster_cache_path_hd(&poster_path) else {
         return;
     };
-    if cache_path.exists() {
+    if artwork_exists(&cache_path).await {
         return;
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .user_agent("PutMPV/1.0")
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
     let url = artwork_url(&poster_path, "w1280");
-    match client
-        .get(&url)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
+    if let Err(e) = fetch_artwork(&url, cache_path, Duration::from_secs(60)).await {
+        warn!("HD backdrop {poster_path}: {e}");
+    }
+}
+
+/// Which library rows use which artwork, rebuilt on every full refresh. Grid cards never carry a
+/// backdrop (nothing draws it), so the HD image is only decoded for the hero and the detail page.
+#[derive(Default)]
+struct ArtworkIndex {
+    /// Poster path -> file ids (`MediaItem::file_id`) of the rows showing it.
+    poster_owners: HashMap<String, Vec<SharedString>>,
+    /// Row file id -> backdrop path.
+    backdrops: HashMap<SharedString, String>,
+}
+
+#[derive(Default)]
+struct HdBackdropState {
+    in_flight: HashSet<String>,
+    failed: HashMap<String, Instant>,
+}
+
+type ArtworkFlushHandler = Rc<dyn Fn(&AppWindow, Vec<String>)>;
+
+thread_local! {
+    static ARTWORK_INDEX: RefCell<ArtworkIndex> = RefCell::default();
+    static HD_BACKDROPS: RefCell<HdBackdropState> = RefCell::default();
+    /// A handle, not the runtime itself, so thread teardown never drops the runtime.
+    static ARTWORK_RUNTIME: RefCell<Option<tokio::runtime::Handle>> = const { RefCell::new(None) };
+    static ARTWORK_FLUSH: RefCell<Option<ArtworkFlushHandler>> = const { RefCell::new(None) };
+    /// Finished artwork held back while the media page is hidden.
+    static DEFERRED_ARTWORK: RefCell<HashSet<String>> = RefCell::default();
+    static ARTWORK_RETURN_WATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn backdrop_path_for(file_id: &str) -> Option<String> {
+    ARTWORK_INDEX.with(|index| {
+        index
+            .borrow()
+            .backdrops
+            .get(file_id)
+            .filter(|path| !path.is_empty())
+            .cloned()
+    })
+}
+
+/// Best cached backdrop for a hero or detail item; queues the HD download when it is missing.
+fn detail_backdrop(app: &AppWindow, file_id: &str) -> slint::Image {
+    let Some(path) = backdrop_path_for(file_id) else {
+        return slint::Image::default();
+    };
+    if let Some(hd) = poster_cache_path_hd(&path).and_then(|p| load_image_cached(&p)) {
+        return hd;
+    }
+    request_hd_backdrop(app, &path);
+    load_cached_poster(&path).unwrap_or_default()
+}
+
+/// `item` with its backdrop filled in, for the movie detail page.
+fn with_detail_backdrop(app: &AppWindow, mut item: MediaItem) -> MediaItem {
+    if item.backdrop.size().width == 0 {
+        item.backdrop = detail_backdrop(app, item.file_id.as_str());
+    }
+    item
+}
+
+fn request_hd_backdrop(app: &AppWindow, path: &str) {
+    let Some(rt) = ARTWORK_RUNTIME.with(|rt| rt.borrow().clone()) else {
+        return;
+    };
+    let queue = HD_BACKDROPS.with(|state| {
+        let mut state = state.borrow_mut();
+        let recently_failed = state
+            .failed
+            .get(path)
+            .is_some_and(|at| at.elapsed() < ARTWORK_RETRY_DELAY);
+        !recently_failed && state.in_flight.insert(path.to_string())
+    });
+    if !queue {
+        return;
+    }
+    let weak = app.as_weak();
+    let path = path.to_string();
+    rt.spawn(async move {
+        download_backdrop_hd(path.clone()).await;
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            let hd = poster_cache_path_hd(&path).and_then(|p| load_image_cached(&p));
+            HD_BACKDROPS.with(|state| {
+                let mut state = state.borrow_mut();
+                state.in_flight.remove(&path);
+                if hd.is_none() {
+                    state.failed.insert(path.clone(), Instant::now());
+                }
+            });
+            if let Some(image) = hd {
+                apply_detail_backdrop(&app, &path, image);
+            }
+        });
+    });
+}
+
+/// Swap a finished HD backdrop into the hero and the movie detail page, if they still show it.
+fn apply_detail_backdrop(app: &AppWindow, path: &str, image: slint::Image) {
+    let mut hero = app.get_media_hero();
+    if backdrop_path_for(hero.file_id.as_str()).as_deref() == Some(path) {
+        hero.backdrop = image.clone();
+        app.set_media_hero(hero);
+    }
+    let mut movie = app.get_movie_item();
+    if !movie.file_id.is_empty()
+        && backdrop_path_for(movie.file_id.as_str()).as_deref() == Some(path)
     {
-        Ok(resp) => match resp.bytes().await {
-            Ok(bytes) => {
-                if let Err(e) = write_artwork(&cache_path, &bytes) {
-                    warn!(
-                        "Failed to write HD backdrop cache {}: {e}",
-                        cache_path.display()
-                    );
+        movie.backdrop = image;
+        app.set_movie_item(movie);
+    }
+}
+
+/// Called on the UI thread after `ARTWORK_FLUSH_DELAY`: applies every poster that finished since
+/// the last flush by patching only the affected rows.
+pub(crate) fn flush_completed_artwork(app: &AppWindow, artwork: &Arc<Mutex<ArtworkState>>) {
+    let completed = {
+        let mut state = artwork.lock().unwrap();
+        state.flush_scheduled = false;
+        std::mem::take(&mut state.completed)
+    };
+    if completed.is_empty() {
+        return;
+    }
+    if app.get_view() != VIEW_MEDIA {
+        // The movie page may be showing one of these posters right now; that patch is cheap.
+        patch_movie_item_poster(app, &completed);
+        DEFERRED_ARTWORK.with(|deferred| deferred.borrow_mut().extend(completed));
+        arm_artwork_return_watch(app);
+        return;
+    }
+    run_artwork_flush(app, completed);
+}
+
+fn run_artwork_flush(app: &AppWindow, paths: Vec<String>) {
+    if let Some(handler) = ARTWORK_FLUSH.with(|h| h.borrow().clone()) {
+        handler(app, paths);
+    }
+}
+
+/// Polls (cheaply, without repainting) until the media page is visible again, then applies the
+/// posters that finished while it was hidden.
+fn arm_artwork_return_watch(app: &AppWindow) {
+    if ARTWORK_RETURN_WATCH.with(|armed| armed.replace(true)) {
+        return;
+    }
+    schedule_artwork_return_check(app.as_weak());
+}
+
+fn schedule_artwork_return_check(weak: slint::Weak<AppWindow>) {
+    slint::Timer::single_shot(ARTWORK_RETURN_POLL, move || {
+        let Some(app) = weak.upgrade() else {
+            ARTWORK_RETURN_WATCH.with(|armed| armed.set(false));
+            return;
+        };
+        if app.get_view() != VIEW_MEDIA {
+            schedule_artwork_return_check(weak);
+            return;
+        }
+        ARTWORK_RETURN_WATCH.with(|armed| armed.set(false));
+        let paths: Vec<String> =
+            DEFERRED_ARTWORK.with(|deferred| deferred.borrow_mut().drain().collect());
+        if !paths.is_empty() {
+            run_artwork_flush(&app, paths);
+        }
+    });
+}
+
+/// Poster images for the rows that use any of `paths`, keyed by row file id.
+fn poster_updates(paths: &[String]) -> HashMap<SharedString, slint::Image> {
+    let owners: Vec<(String, Vec<SharedString>)> = ARTWORK_INDEX.with(|index| {
+        let index = index.borrow();
+        paths
+            .iter()
+            .filter_map(|path| {
+                index
+                    .poster_owners
+                    .get(path)
+                    .map(|ids| (path.clone(), ids.clone()))
+            })
+            .collect()
+    });
+    let mut updates = HashMap::new();
+    for (path, ids) in owners {
+        // A failed download still clears the loading state, showing the initials placeholder.
+        let image = load_cached_poster(&path).unwrap_or_default();
+        for id in ids {
+            updates.insert(id, image.clone());
+        }
+    }
+    updates
+}
+
+fn patch_movie_item_poster(app: &AppWindow, paths: &[String]) {
+    let mut movie = app.get_movie_item();
+    if movie.file_id.is_empty() {
+        return;
+    }
+    if let Some(image) = poster_updates(paths).remove(&movie.file_id) {
+        movie.poster = image;
+        movie.poster_loading = false;
+        app.set_movie_item(movie);
+    }
+}
+
+/// Update the poster of only the rows (and hero / detail item) that use one of `paths`.
+fn patch_artwork_rows(
+    app: &AppWindow,
+    models: &MediaModelRefs<'_>,
+    cache: &MediaCacheRefs<'_>,
+    paths: &[String],
+) {
+    let updates = poster_updates(paths);
+    if updates.is_empty() {
+        return;
+    }
+    let patch_item = |item: &mut MediaItem| -> bool {
+        match updates.get(&item.file_id) {
+            Some(image) => {
+                item.poster = image.clone();
+                item.poster_loading = false;
+                true
+            }
+            None => false,
+        }
+    };
+    let patch_resume = |item: &mut MediaResumeItem| -> bool {
+        match updates.get(&item.file_id) {
+            Some(image) => {
+                item.poster = image.clone();
+                item.poster_loading = false;
+                true
+            }
+            None => false,
+        }
+    };
+
+    cache.movies.borrow_mut().iter_mut().for_each(|item| {
+        patch_item(item);
+    });
+    cache.shows.borrow_mut().iter_mut().for_each(|item| {
+        patch_item(item);
+    });
+    cache.resume.borrow_mut().iter_mut().for_each(|item| {
+        patch_resume(item);
+    });
+
+    for model in [models.movies, models.shows] {
+        for row in 0..model.row_count() {
+            if let Some(mut item) = model.row_data(row) {
+                if patch_item(&mut item) {
+                    model.set_row_data(row, item);
                 }
             }
-            Err(e) => warn!("Failed to read HD backdrop bytes for {poster_path}: {e}"),
-        },
-        Err(e) => warn!("Failed to fetch HD backdrop {poster_path}: {e}"),
+        }
+    }
+    for row in 0..models.resume.row_count() {
+        if let Some(mut item) = models.resume.row_data(row) {
+            if patch_resume(&mut item) {
+                models.resume.set_row_data(row, item);
+            }
+        }
+    }
+
+    let mut hero = app.get_media_hero();
+    if let Some(image) = updates.get(&hero.file_id) {
+        hero.poster = image.clone();
+        app.set_media_hero(hero);
+    }
+    let mut movie = app.get_movie_item();
+    if !movie.file_id.is_empty() && patch_item(&mut movie) {
+        app.set_movie_item(movie);
     }
 }
 
@@ -282,18 +745,6 @@ fn hero_from_item(item: &MediaItem) -> MediaHeroItem {
         is_tv: item.is_tv,
         initials: item.initials.clone(),
         file_id: item.file_id.clone(),
-    }
-}
-
-fn collect_file_created_at(node: &DirectoryNode, map: &mut HashMap<String, String>) {
-    for file in &node.files {
-        map.insert(
-            file.id.to_string(),
-            file.created_at.clone().unwrap_or_default(),
-        );
-    }
-    for child in &node.children {
-        collect_file_created_at(child, map);
     }
 }
 
@@ -455,7 +906,10 @@ fn apply_media_filter(app: &AppWindow, models: &MediaModelRefs<'_>, cache: &Medi
         .or_else(|| movies.first());
 
     if let Some(item) = hero_source {
-        app.set_media_hero(hero_from_item(item));
+        let mut hero = hero_from_item(item);
+        // Only the hero decodes a full-size backdrop; grid cards never draw one.
+        hero.backdrop = detail_backdrop(app, item.file_id.as_str());
+        app.set_media_hero(hero);
         models.hero_badges.set_vec(hero_badges_from_item(item));
     } else {
         app.set_media_hero(MediaHeroItem::default());
@@ -491,11 +945,17 @@ pub(crate) fn refresh_media_ui(
 
     let mut existing_file_ids = HashSet::<String>::new();
     let mut created_at_map = HashMap::<String, String>::new();
-    {
+    let parsed_tree = {
         let tree_guard = tree.read().unwrap();
-        collect_tree_file_ids(&tree_guard.root, &mut existing_file_ids);
-        collect_file_created_at(&tree_guard.root, &mut created_at_map);
-    }
+        let mut fingerprint = std::hash::DefaultHasher::new();
+        scan_tree(
+            &tree_guard.root,
+            &mut existing_file_ids,
+            &mut created_at_map,
+            &mut fingerprint,
+        );
+        parsed_tree_summary(fingerprint.finish(), &tree_guard.root)
+    };
 
     let mut movie_details_map: HashMap<i32, MovieDetails> = HashMap::new();
     for (id_str, sub) in &tmdb_cache.movies {
@@ -563,6 +1023,16 @@ pub(crate) fn refresh_media_ui(
     }
 
     let mut missing_posters: Vec<String> = Vec::new();
+    let mut artwork_index = ArtworkIndex::default();
+    // Snapshot instead of holding the lock while posters decode: download tasks take it too.
+    let artwork_state = {
+        let state = cache.artwork.lock().unwrap();
+        ArtworkState {
+            pending: state.pending.clone(),
+            failed: state.failed.clone(),
+            ..Default::default()
+        }
+    };
 
     let mut movies: Vec<MediaItem> = movie_groups
         .into_values()
@@ -589,14 +1059,19 @@ pub(crate) fn refresh_media_ui(
                 missing_posters.push(d.poster_path.clone());
                 Default::default()
             };
-            let backdrop = if d.backdrop_path.is_empty() {
-                Default::default()
-            } else if let Some(img) = load_cached_backdrop(&d.backdrop_path) {
-                img
-            } else {
-                missing_posters.push(d.backdrop_path.clone());
-                Default::default()
-            };
+            let file_key = SharedString::from(file_id.as_str());
+            if !d.poster_path.is_empty() {
+                artwork_index
+                    .poster_owners
+                    .entry(d.poster_path.clone())
+                    .or_default()
+                    .push(file_key.clone());
+            }
+            if !d.backdrop_path.is_empty() {
+                artwork_index
+                    .backdrops
+                    .insert(file_key.clone(), d.backdrop_path.clone());
+            }
             let genres = genre_line(&d.genres);
             let added_at = created_at_map.get(&file_id).cloned().unwrap_or_default();
             MediaItem {
@@ -605,9 +1080,9 @@ pub(crate) fn refresh_media_ui(
                 rating: rating.as_str().into(),
                 imdb_rating: imdb_rating.as_str().into(),
                 poster_loading: poster.size().width == 0
-                    && cache.artwork.lock().unwrap().is_loading(&d.poster_path),
+                    && artwork_state.is_loading(&d.poster_path),
                 poster,
-                backdrop,
+                backdrop: Default::default(),
                 overview: d.overview.as_str().into(),
                 year_label: year.as_str().into(),
                 stats_label: rt.as_str().into(),
@@ -616,7 +1091,7 @@ pub(crate) fn refresh_media_ui(
                 progress,
                 is_tv: false,
                 initials: make_initials(&d.title),
-                file_id: file_id.as_str().into(),
+                file_id: file_key,
                 added_at: added_at.as_str().into(),
             }
         })
@@ -652,22 +1127,10 @@ pub(crate) fn refresh_media_ui(
                 Vec::new(),
             )
         });
-        let season_number = tmdb_cache.tv.get(&series_id.to_string()).and_then(|sub| {
-            sub.iter()
-                .filter(|(k, _)| k.starts_with("season_"))
-                .find_map(|(_, e)| {
-                    serde_json::from_value::<TVSeasonDetails>(e.data.clone())
-                        .ok()
-                        .and_then(|s| {
-                            s.episodes
-                                .iter()
-                                .any(|ep| ep.id == episode_id)
-                                .then_some(s.season_number)
-                        })
-                })
-        });
-        if let Some(sn) = season_number {
-            entry.1.insert(sn);
+        // `episode_display` already holds every cached season's episodes, so there is no need
+        // to deserialize the season JSON again for each matched file.
+        if let Some(&(season_number, _, _)) = episode_display.get(&episode_id) {
+            entry.1.insert(season_number);
         }
         entry.2 += 1;
         entry.3.push(file_id.clone());
@@ -706,14 +1169,19 @@ pub(crate) fn refresh_media_ui(
                 missing_posters.push(d.poster_path.clone());
                 Default::default()
             };
-            let backdrop = if d.backdrop_path.is_empty() {
-                Default::default()
-            } else if let Some(img) = load_cached_backdrop(&d.backdrop_path) {
-                img
-            } else {
-                missing_posters.push(d.backdrop_path.clone());
-                Default::default()
-            };
+            let show_file_id = SharedString::from(format!("tv:{series_id}"));
+            if !d.poster_path.is_empty() {
+                artwork_index
+                    .poster_owners
+                    .entry(d.poster_path.clone())
+                    .or_default()
+                    .push(show_file_id.clone());
+            }
+            if !d.backdrop_path.is_empty() {
+                artwork_index
+                    .backdrops
+                    .insert(show_file_id.clone(), d.backdrop_path.clone());
+            }
             let progress_total: f32 = file_ids
                 .iter()
                 .map(|id| {
@@ -734,7 +1202,6 @@ pub(crate) fn refresh_media_ui(
                 if season_count == 1 { "" } else { "s" },
                 if ep_count == 1 { "" } else { "s" }
             );
-            let show_file_id = format!("tv:{series_id}");
             let added_at = max_created_at(&file_ids, &created_at_map);
             MediaItem {
                 title: d.name.as_str().into(),
@@ -742,9 +1209,9 @@ pub(crate) fn refresh_media_ui(
                 rating: rating.as_str().into(),
                 imdb_rating: imdb_rating.as_str().into(),
                 poster_loading: poster.size().width == 0
-                    && cache.artwork.lock().unwrap().is_loading(&d.poster_path),
+                    && artwork_state.is_loading(&d.poster_path),
                 poster,
-                backdrop,
+                backdrop: Default::default(),
                 overview: d.overview.as_str().into(),
                 year_label: year.as_str().into(),
                 stats_label: stats_label.as_str().into(),
@@ -753,7 +1220,7 @@ pub(crate) fn refresh_media_ui(
                 progress,
                 is_tv: true,
                 initials: make_initials(&d.name),
-                file_id: show_file_id.as_str().into(),
+                file_id: show_file_id,
                 added_at: added_at.as_str().into(),
             }
         })
@@ -837,26 +1304,15 @@ pub(crate) fn refresh_media_ui(
         .take(10)
         .collect();
 
-    let lib = {
-        let tree_guard = tree.read().unwrap();
-        fileparser::parse_directory_tree(&tree_guard.root)
-    };
-    let unmatched_movies = lib
-        .movies
+    let unmatched_movies = parsed_tree
+        .movie_file_ids
         .iter()
-        .filter(|m| {
-            !matched.movies.contains_key(&m.file_id) || !existing_file_ids.contains(&m.file_id)
-        })
+        .filter(|id| !matched.movies.contains_key(*id) || !existing_file_ids.contains(*id))
         .count();
-    let unmatched_shows = lib
-        .shows
-        .values()
-        .filter(|show| {
-            show.seasons
-                .values()
-                .flat_map(|s| s.episodes.iter())
-                .any(|ep| !matched.tv.contains_key(&ep.file_id))
-        })
+    let unmatched_shows = parsed_tree
+        .show_episode_file_ids
+        .iter()
+        .filter(|episodes| episodes.iter().any(|id| !matched.tv.contains_key(id)))
         .count();
     let unmatched_total = unmatched_movies + unmatched_shows;
 
@@ -891,9 +1347,13 @@ pub(crate) fn refresh_media_ui(
         }
     };
 
+    ARTWORK_INDEX.with(|index| *index.borrow_mut() = artwork_index);
+    // Everything on disk is picked up by this rebuild, including posters held back while hidden.
+    DEFERRED_ARTWORK.with(|deferred| deferred.borrow_mut().clear());
+
     let selected = app.get_movie_item().file_id;
     if let Some(movie) = movies.iter().find(|item| item.file_id == selected) {
-        app.set_movie_item(movie.clone());
+        app.set_movie_item(with_detail_backdrop(app, movie.clone()));
     }
     *cache.movies.borrow_mut() = movies;
     *cache.shows.borrow_mut() = shows;
@@ -971,6 +1431,38 @@ pub(crate) fn install(
     let tvmaze_api = services.tvmaze_api.clone();
     let embedded_player = embedded_player.clone();
     let watch_sync = services.watch_sync.clone();
+
+    ARTWORK_RUNTIME.with(|slot| *slot.borrow_mut() = Some(rt.handle().clone()));
+    let flush_handler: ArtworkFlushHandler = Rc::new({
+        let media_movies = models.media_movies.clone();
+        let media_shows = models.media_shows.clone();
+        let media_resume = models.media_resume.clone();
+        let media_hero_badges = models.media_hero_badges.clone();
+        let artwork = state.media_artwork.clone();
+        let all_movies = state.media_all_movies.clone();
+        let all_shows = state.media_all_shows.clone();
+        let all_resume = state.media_all_resume.clone();
+        let media_file_state = state.media_file_state.clone();
+        let media_tv_episode_ids = state.media_tv_episode_ids.clone();
+        move |app: &AppWindow, paths: Vec<String>| {
+            let media_models = MediaModelRefs {
+                movies: &media_movies,
+                shows: &media_shows,
+                resume: &media_resume,
+                hero_badges: &media_hero_badges,
+            };
+            let media_cache = MediaCacheRefs {
+                artwork: &artwork,
+                movies: &all_movies,
+                shows: &all_shows,
+                resume: &all_resume,
+                file_state: &media_file_state,
+                tv_episode_ids: &media_tv_episode_ids,
+            };
+            patch_artwork_rows(app, &media_models, &media_cache, &paths);
+        }
+    });
+    ARTWORK_FLUSH.with(|slot| *slot.borrow_mut() = Some(flush_handler));
 
     app.on_media_refresh({
         let refresh = media_refresh.clone();
@@ -1101,8 +1593,13 @@ pub(crate) fn install(
                     return;
                 }
             }
-            if let Some(movie) = movies.borrow().iter().find(|item| item.file_id == file_id) {
-                app.set_movie_item(movie.clone());
+            let movie = movies
+                .borrow()
+                .iter()
+                .find(|item| item.file_id == file_id)
+                .cloned();
+            if let Some(movie) = movie {
+                app.set_movie_item(with_detail_backdrop(&app, movie));
                 app.set_view(super::VIEW_MOVIE);
                 app.invoke_movie_details_refresh();
             }
@@ -1339,6 +1836,67 @@ mod tests {
             std::time::Instant::now() - std::time::Duration::from_secs(61),
         );
         assert!(state.can_queue("/poster.jpg"));
+    }
+
+    #[test]
+    fn completed_artwork_schedules_one_flush_per_batch() {
+        let mut state = ArtworkState::default();
+        state.pending.insert("/a.jpg".into());
+        state.pending.insert("/b.jpg".into());
+        assert!(state.complete("/a.jpg".into(), true));
+        assert!(!state.complete("/b.jpg".into(), false));
+        assert!(state.pending.is_empty());
+        assert!(state.failed.contains_key("/b.jpg"));
+        assert!(!state.failed.contains_key("/a.jpg"));
+        assert_eq!(
+            state.completed,
+            vec!["/a.jpg".to_string(), "/b.jpg".to_string()]
+        );
+        state.completed.clear();
+        state.flush_scheduled = false;
+        assert!(state.complete("/c.jpg".into(), true));
+    }
+
+    #[test]
+    fn bounded_lru_evicts_least_recently_used_and_stale_entries() {
+        let stamp = (None, 1);
+        let mut lru = BoundedLru::new(2);
+        lru.insert(PathBuf::from("a"), stamp, "A");
+        lru.insert(PathBuf::from("b"), stamp, "B");
+        assert_eq!(lru.get(Path::new("a"), stamp), Some("A"));
+        lru.insert(PathBuf::from("c"), stamp, "C");
+        assert_eq!(lru.get(Path::new("b"), stamp), None);
+        assert_eq!(lru.get(Path::new("a"), stamp), Some("A"));
+        assert_eq!(lru.get(Path::new("c"), stamp), Some("C"));
+        // A changed file (new size or mtime) is decoded again.
+        assert_eq!(lru.get(Path::new("c"), (None, 2)), None);
+        assert_eq!(lru.get(Path::new("c"), stamp), None);
+    }
+
+    #[test]
+    fn tree_fingerprint_tracks_parser_inputs() {
+        use crate::putio::types::PutIoFile;
+        let tree = |name: &str| DirectoryNode {
+            files: vec![PutIoFile {
+                id: 7,
+                name: name.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let fingerprint = |node: &DirectoryNode| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            scan_tree(node, &mut HashSet::new(), &mut HashMap::new(), &mut hasher);
+            hasher.finish()
+        };
+        assert_eq!(
+            fingerprint(&tree("Show.S01E01.mkv")),
+            fingerprint(&tree("Show.S01E01.mkv"))
+        );
+        assert_ne!(
+            fingerprint(&tree("Show.S01E01.mkv")),
+            fingerprint(&tree("Show.S01E02.mkv"))
+        );
     }
 
     #[test]

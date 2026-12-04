@@ -17,7 +17,7 @@ use crate::{AppWindow, FileItem, PathSegment};
 use super::models::UiModels;
 use super::state::UiState;
 use super::toast::{self, ToastKind};
-use super::util::{format_size, format_updated, truncate_id};
+use super::util::{format_size, format_updated};
 use super::{Services, VIEW_PLAYER};
 
 #[derive(Clone)]
@@ -29,7 +29,7 @@ struct DisplayEntry {
 
 pub(crate) fn empty_file_item() -> FileItem {
     FileItem {
-        id: -1,
+        id: "".into(),
         item_type: "".into(),
         name: "".into(),
         kind: "".into(),
@@ -63,103 +63,127 @@ fn kind_for(file: &PutIoFile) -> (&'static str, &'static str) {
     }
 }
 
-fn count_in_node(node: &DirectoryNode, total_size: &mut u64, files: &mut u64, folders: &mut u64) {
-    *folders += node.children.len() as u64;
-    for f in &node.files {
-        *files += 1;
-        *total_size += f.size;
-    }
-    for c in &node.children {
-        count_in_node(c, total_size, files, folders);
-    }
+#[derive(Default)]
+struct TreeIndex {
+    entries: std::collections::HashMap<u64, (DisplayEntry, u64)>,
+    children: std::collections::HashMap<u64, Vec<u64>>,
+    search_order: Vec<u64>,
+    total_size: u64,
 }
 
-fn find_node_by_id(node: &DirectoryNode, id: u64) -> Option<&DirectoryNode> {
-    if id == 0 {
-        return Some(node);
-    }
-    for c in &node.children {
-        if let Some(f) = &c.file {
-            if f.id == id {
-                return Some(c);
-            }
-        }
-        if let Some(found) = find_node_by_id(c, id) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn find_path_to_folder(node: &DirectoryNode, id: u64) -> Option<Vec<(u64, String)>> {
-    if id == 0 {
-        return Some(vec![(0, "put.io".to_string())]);
+impl TreeIndex {
+    fn build(tree: &UnifiedDirectoryTree) -> Self {
+        let mut index = Self::default();
+        index.total_size = index.index_folder(0, &tree.root);
+        index
     }
 
-    for child in &node.children {
-        let Some(file) = &child.file else {
-            continue;
-        };
-        if file.id == id {
-            return Some(vec![
-                (0, "put.io".to_string()),
-                (file.id, file.name.clone()),
-            ]);
-        }
-        if let Some(mut path) = find_path_to_folder(child, id) {
-            path.insert(1, (file.id, file.name.clone()));
-            return Some(path);
-        }
-    }
-
-    None
-}
-
-fn find_entry_by_id(node: &DirectoryNode, id: i32) -> Option<(DisplayEntry, Vec<(u64, String)>)> {
-    fn walk(
-        node: &DirectoryNode,
-        id: i32,
-        stack: &mut Vec<(u64, String)>,
-    ) -> Option<(DisplayEntry, Vec<(u64, String)>)> {
+    fn index_folder(&mut self, parent: u64, node: &DirectoryNode) -> u64 {
+        let mut children = Vec::with_capacity(node.children.len() + node.files.len());
+        let mut total = 0;
         for child in &node.children {
-            let Some(file) = &child.file else {
-                continue;
-            };
-            if truncate_id(file.id) == id {
-                return Some((
+            let Some(file) = &child.file else { continue };
+            self.search_order.push(file.id);
+            let size = self.index_folder(file.id, child);
+            total += size;
+            children.push(file.id);
+            self.entries.insert(
+                file.id,
+                (
                     DisplayEntry {
                         file: file.clone(),
-                        aggregate_size: node_total_size(child),
-                        folder_item_count: node_item_count(child),
+                        aggregate_size: size,
+                        folder_item_count: (child.children.len() + child.files.len()) as u64,
                     },
-                    stack.clone(),
-                ));
-            }
-
-            stack.push((file.id, file.name.clone()));
-            if let Some(found) = walk(child, id, stack) {
-                return Some(found);
-            }
-            stack.pop();
+                    parent,
+                ),
+            );
         }
-
         for file in &node.files {
-            if truncate_id(file.id) == id {
-                return Some((
-                    DisplayEntry {
-                        file: file.clone(),
-                        aggregate_size: file.size,
-                        folder_item_count: 0,
-                    },
-                    stack.clone(),
-                ));
-            }
+            self.search_order.push(file.id);
+            total += file.size;
+            children.push(file.id);
+            self.entries
+                .insert(file.id, (file_display_entry(file), parent));
         }
-
-        None
+        self.children.insert(parent, children);
+        total
     }
 
-    walk(node, id, &mut vec![(0, "put.io".to_string())])
+    fn path(&self, mut folder: u64) -> Vec<(u64, String)> {
+        let mut stack = Vec::new();
+        while folder != 0 {
+            let Some((entry, parent)) = self.entries.get(&folder) else {
+                break;
+            };
+            stack.push((folder, entry.file.name.clone()));
+            folder = *parent;
+        }
+        stack.push((0, "put.io".into()));
+        stack.reverse();
+        stack
+    }
+
+    fn entry(&self, id: u64) -> Option<(DisplayEntry, Vec<(u64, String)>)> {
+        self.entries
+            .get(&id)
+            .map(|(entry, parent)| (entry.clone(), self.path(*parent)))
+    }
+
+    fn children(&self, folder: u64) -> Vec<DisplayEntry> {
+        self.children
+            .get(&folder)
+            .into_iter()
+            .flatten()
+            .map(|id| self.entries[id].0.clone())
+            .collect()
+    }
+
+    fn search(&self, query: &str) -> Vec<(DisplayEntry, Vec<(u64, String)>)> {
+        self.search_order
+            .iter()
+            .map(|id| &self.entries[id])
+            .filter(|(entry, _)| entry.file.name.to_lowercase().contains(query))
+            .map(|(entry, parent)| (entry.clone(), self.path(*parent)))
+            .collect()
+    }
+}
+
+static TREE_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn invalidate_tree_index() {
+    TREE_REVISION.fetch_add(1, Ordering::SeqCst);
+    FILE_INDEX.with_borrow_mut(|cached| *cached = None);
+}
+
+#[derive(PartialEq)]
+struct SnapshotKey {
+    revision: u64,
+    total_folders: u64,
+    total_files: u64,
+    refreshed: Option<String>,
+}
+thread_local! {
+    static FILE_INDEX: std::cell::RefCell<Option<(SnapshotKey, Rc<TreeIndex>)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn tree_index(tree: &UnifiedDirectoryTree) -> Rc<TreeIndex> {
+    let key = SnapshotKey {
+        revision: TREE_REVISION.load(Ordering::SeqCst),
+        total_folders: tree.total_folders,
+        total_files: tree.total_files,
+        refreshed: tree.last_refresh.clone(),
+    };
+    FILE_INDEX.with_borrow_mut(|cached| {
+        if let Some((previous, index)) = cached {
+            if *previous == key {
+                return index.clone();
+            }
+        }
+        let index = Rc::new(TreeIndex::build(tree));
+        *cached = Some((key, index.clone()));
+        index
+    })
 }
 
 fn rename_entry_in_tree(tree: &mut UnifiedDirectoryTree, file_id: u64, new_name: &str) -> bool {
@@ -186,6 +210,7 @@ fn rename_entry_in_tree(tree: &mut UnifiedDirectoryTree, file_id: u64, new_name:
     if file_id == 0 {
         return false;
     }
+    invalidate_tree_index();
     walk(&mut tree.root, file_id, new_name)
 }
 
@@ -209,6 +234,7 @@ fn delete_entry_from_tree(tree: &mut UnifiedDirectoryTree, file_id: u64) -> bool
     if file_id == 0 {
         return false;
     }
+    invalidate_tree_index();
     walk(&mut tree.root, file_id)
 }
 
@@ -242,123 +268,22 @@ fn insert_folder_in_tree(
         }
         false
     }
+    invalidate_tree_index();
     walk(&mut tree.root, parent_id, new_folder)
 }
 
-fn reconcile_path_stack(tree: &UnifiedDirectoryTree, stack: &mut Vec<(u64, String)>) -> bool {
-    let original = stack.clone();
-    if stack.is_empty() {
-        stack.push((0, "put.io".to_string()));
+fn reconcile_path_stack(index: &TreeIndex, stack: &mut Vec<(u64, String)>) -> bool {
+    let folder = stack
+        .iter()
+        .rev()
+        .find(|(id, _)| index.children.contains_key(id))
+        .map_or(0, |(id, _)| *id);
+    let path = index.path(folder);
+    if *stack == path {
+        return false;
     }
-
-    while stack.len() > 1 {
-        let folder_id = stack.last().map(|entry| entry.0).unwrap_or(0);
-        if find_node_by_id(&tree.root, folder_id).is_some() {
-            break;
-        }
-        stack.pop();
-    }
-
-    let folder_id = stack.last().map(|entry| entry.0).unwrap_or(0);
-    if find_node_by_id(&tree.root, folder_id).is_none() {
-        stack.clear();
-        stack.push((0, "put.io".to_string()));
-    }
-
-    *stack != original
-}
-
-fn node_total_size(node: &DirectoryNode) -> u64 {
-    let mut total = 0u64;
-    for f in &node.files {
-        total += f.size;
-    }
-    for c in &node.children {
-        total += node_total_size(c);
-    }
-    total
-}
-
-fn node_item_count(node: &DirectoryNode) -> u64 {
-    (node.children.len() + node.files.len()) as u64
-}
-
-fn children_for_folder(tree: &UnifiedDirectoryTree, folder_id: u64) -> Vec<DisplayEntry> {
-    let Some(node) = find_node_by_id(&tree.root, folder_id) else {
-        return Vec::new();
-    };
-    let mut out = Vec::with_capacity(node.children.len() + node.files.len());
-    for c in &node.children {
-        if let Some(f) = &c.file {
-            out.push(DisplayEntry {
-                file: f.clone(),
-                aggregate_size: node_total_size(c),
-                folder_item_count: node_item_count(c),
-            });
-        }
-    }
-    for f in &node.files {
-        out.push(DisplayEntry {
-            file: f.clone(),
-            aggregate_size: f.size,
-            folder_item_count: 0,
-        });
-    }
-    out
-}
-
-fn search_entries(
-    tree: &UnifiedDirectoryTree,
-    query: &str,
-) -> Vec<(DisplayEntry, Vec<(u64, String)>)> {
-    fn walk(
-        node: &DirectoryNode,
-        query: &str,
-        stack: &mut Vec<(u64, String)>,
-        out: &mut Vec<(DisplayEntry, Vec<(u64, String)>)>,
-    ) {
-        for child in &node.children {
-            let Some(file) = &child.file else {
-                continue;
-            };
-            if file.name.to_lowercase().contains(query) {
-                out.push((
-                    DisplayEntry {
-                        file: file.clone(),
-                        aggregate_size: node_total_size(child),
-                        folder_item_count: node_item_count(child),
-                    },
-                    stack.clone(),
-                ));
-            }
-
-            stack.push((file.id, file.name.clone()));
-            walk(child, query, stack, out);
-            stack.pop();
-        }
-
-        for file in &node.files {
-            if file.name.to_lowercase().contains(query) {
-                out.push((
-                    DisplayEntry {
-                        file: file.clone(),
-                        aggregate_size: file.size,
-                        folder_item_count: 0,
-                    },
-                    stack.clone(),
-                ));
-            }
-        }
-    }
-
-    let mut out = Vec::new();
-    walk(
-        &tree.root,
-        query,
-        &mut vec![(0, "put.io".to_string())],
-        &mut out,
-    );
-    out
+    *stack = path;
+    true
 }
 
 fn sort_display_rows(rows: &mut [(DisplayEntry, String)], sort: i32, descending: bool) {
@@ -447,7 +372,7 @@ fn put_to_file_item(
         (false, false, 0)
     };
     FileItem {
-        id: truncate_id(file.id),
+        id: file.id.to_string().into(),
         item_type: item_type.into(),
         name: file.name.as_str().into(),
         kind: kind.into(),
@@ -481,24 +406,21 @@ fn queue_item_from_file(file: &PutIoFile) -> PlaybackQueueItem {
 
 fn files_playback_queue(
     app: &AppWindow,
-    tree: &UnifiedDirectoryTree,
+    tree: &TreeIndex,
     current_folder: u64,
-    selected_id: i32,
+    selected_id: u64,
 ) -> Option<(Vec<PlaybackQueueItem>, u64)> {
-    let selected = children_for_folder(tree, current_folder)
-        .into_iter()
-        .find(|entry| truncate_id(entry.file.id) == selected_id)
-        .or_else(|| find_entry_by_id(&tree.root, selected_id).map(|(entry, _)| entry))?;
+    let selected = &tree.entries.get(&selected_id)?.0;
 
     let mut rows = if app.get_files_query().is_empty() {
         let location = String::new();
-        children_for_folder(tree, current_folder)
+        tree.children(current_folder)
             .into_iter()
             .map(|entry| (entry, location.clone()))
             .collect::<Vec<_>>()
     } else {
         let query = app.get_files_query().to_lowercase();
-        search_entries(tree, &query)
+        tree.search(&query)
             .into_iter()
             .map(|(entry, stack)| (entry, location_text(&stack)))
             .collect::<Vec<_>>()
@@ -530,7 +452,7 @@ fn location_text(stack: &[(u64, String)]) -> String {
         .join(" / ")
 }
 
-fn trash_display_entry(file: &PutIoFile) -> DisplayEntry {
+fn file_display_entry(file: &PutIoFile) -> DisplayEntry {
     DisplayEntry {
         file: file.clone(),
         aggregate_size: file.size,
@@ -549,7 +471,7 @@ fn apply_trash_listing(
     let mut rows = trash_items
         .iter()
         .filter(|file| query.is_empty() || file.name.to_lowercase().contains(&query))
-        .map(|file| (trash_display_entry(file), "Trash".to_string()))
+        .map(|file| (file_display_entry(file), "Trash".to_string()))
         .collect::<Vec<_>>();
     sort_display_rows(
         &mut rows,
@@ -581,11 +503,8 @@ fn apply_trash_listing(
     app.set_total_label(format!("TRASH · {}", format_size(total_size)).into());
 }
 
-fn find_trash_file(items: &[PutIoFile], id: i32) -> Option<PutIoFile> {
-    items
-        .iter()
-        .find(|file| truncate_id(file.id) == id)
-        .cloned()
+fn find_trash_file(items: &[PutIoFile], id: u64) -> Option<PutIoFile> {
+    items.iter().find(|file| file.id == id).cloned()
 }
 
 pub(crate) fn install(
@@ -635,7 +554,7 @@ pub(crate) fn install(
                 );
                 return;
             }
-            let tree = tree.read().unwrap();
+            let tree = tree_index(&tree.read().unwrap());
             let path_changed = {
                 let mut stack = path_stack.borrow_mut();
                 reconcile_path_stack(&tree, &mut stack)
@@ -650,12 +569,12 @@ pub(crate) fn install(
             let file_state_entries = file_state.read().unwrap().entries().clone();
             let mut rows = if query.is_empty() {
                 let location = location_text(&path_stack.borrow());
-                children_for_folder(&tree, folder_id)
+                tree.children(folder_id)
                     .into_iter()
                     .map(|entry| (entry, location.clone()))
                     .collect::<Vec<_>>()
             } else {
-                search_entries(&tree, &query)
+                tree.search(&query)
                     .into_iter()
                     .map(|(entry, stack)| (entry, location_text(&stack)))
                     .collect::<Vec<_>>()
@@ -683,7 +602,9 @@ pub(crate) fn install(
             );
             if app.get_detail_open() {
                 let detail_id = app.get_detail_item().id;
-                if let Some((entry, location_stack)) = find_entry_by_id(&tree.root, detail_id) {
+                if let Some((entry, location_stack)) =
+                    detail_id.parse().ok().and_then(|id| tree.entry(id))
+                {
                     app.set_detail_item(put_to_file_item(
                         &entry,
                         &location_text(&location_stack),
@@ -697,7 +618,7 @@ pub(crate) fn install(
                     .iter()
                     .skip(1)
                     .map(|(id, name)| PathSegment {
-                        id: truncate_id(*id),
+                        id: id.to_string().into(),
                         name: name.as_str().into(),
                     })
                     .collect::<Vec<_>>(),
@@ -707,11 +628,7 @@ pub(crate) fn install(
             app.set_file_count(file_count);
             app.set_has_parent(path_stack.borrow().len() > 1);
 
-            let mut total_size: u64 = 0;
-            let mut tf: u64 = 0;
-            let mut tfo: u64 = 0;
-            count_in_node(&tree.root, &mut total_size, &mut tf, &mut tfo);
-            app.set_total_label(format!("TOTAL · {}", format_size(total_size)).into());
+            app.set_total_label(format!("TOTAL · {}", format_size(tree.total_size)).into());
         }
     });
 
@@ -760,7 +677,15 @@ pub(crate) fn install(
     });
     app.on_files_query_changed({
         let r = request_refresh.clone();
-        move || r()
+        let timer = slint::Timer::default();
+        move || {
+            let refresh = r.clone();
+            timer.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_millis(140),
+                move || refresh(),
+            );
+        }
     });
 
     let refresh_tree: Rc<dyn Fn()> = Rc::new({
@@ -776,7 +701,7 @@ pub(crate) fn install(
                 return;
             }
 
-            let token = config.oauth_token();
+            let (token, generation) = super::auth::current_token_and_generation(&config);
             if token.is_empty() {
                 files_refreshing.store(false, Ordering::Relaxed);
                 return;
@@ -794,15 +719,22 @@ pub(crate) fn install(
                             "manual tree refresh done: {} folders, {} files",
                             new_tree.total_folders, new_tree.total_files
                         );
-                        if let Err(e) = files_store.write_tree(&new_tree) {
-                            tracing::error!("write tree: {e}");
-                        }
-                        *tree.write().unwrap() = new_tree;
-                        let _ = weak.upgrade_in_event_loop(|app| {
-                            app.invoke_request_refresh();
-                            app.invoke_metadata_criteria_changed();
-                            app.invoke_auto_metadata_fetch_after_refresh();
+                        let committed = super::auth::commit_if_current(generation, || {
+                            if let Err(e) = files_store.write_tree(&new_tree) {
+                                tracing::error!("write tree: {e}");
+                            }
+                            *tree.write().unwrap() = new_tree;
+                            invalidate_tree_index();
                         });
+                        if committed {
+                            let _ = weak.upgrade_in_event_loop(move |app| {
+                                if super::auth::session_generation() == generation {
+                                    app.invoke_request_refresh();
+                                    app.invoke_metadata_criteria_changed();
+                                    app.invoke_auto_metadata_fetch_after_refresh();
+                                }
+                            });
+                        }
                     }
                     Err(e) => warn!("manual tree refresh failed: {e}"),
                 }
@@ -822,7 +754,7 @@ pub(crate) fn install(
             if trash_busy.swap(true, Ordering::Relaxed) {
                 return;
             }
-            let token = config.oauth_token();
+            let (token, generation) = super::auth::current_token_and_generation(&config);
             if token.is_empty() {
                 trash_busy.store(false, Ordering::Relaxed);
                 return;
@@ -834,15 +766,23 @@ pub(crate) fn install(
             rt.spawn(async move {
                 match putio::folders::list_trash(&client, &token).await {
                     Ok(files) => {
-                        *trash_items.write().unwrap() = files;
-                        let _ = weak.upgrade_in_event_loop(|app| {
-                            app.invoke_request_refresh();
+                        let committed = super::auth::commit_if_current(generation, || {
+                            *trash_items.write().unwrap() = files;
                         });
+                        if committed {
+                            let _ = weak.upgrade_in_event_loop(move |app| {
+                                if super::auth::session_generation() == generation {
+                                    app.invoke_request_refresh();
+                                }
+                            });
+                        }
                     }
                     Err(e) => {
                         warn!("trash list failed: {e}");
                         let _ = weak.upgrade_in_event_loop(move |app| {
-                            toast::show(&app, ToastKind::Error, "Trash", e.to_string());
+                            if super::auth::session_generation() == generation {
+                                toast::show(&app, ToastKind::Error, "Trash", e.to_string());
+                            }
                         });
                     }
                 }
@@ -893,6 +833,7 @@ pub(crate) fn install(
         let files_refreshing = files_refreshing.clone();
         let rt = rt.clone();
         move |action, id| {
+            let Ok(id) = id.parse::<u64>() else { return };
             if weak.upgrade().is_none() {
                 return;
             }
@@ -901,7 +842,7 @@ pub(crate) fn install(
             };
             let file_id = file.id;
             let file_name = file.name.clone();
-            let token = config.oauth_token();
+            let (token, generation) = super::auth::current_token_and_generation(&config);
             if token.is_empty() {
                 return;
             }
@@ -918,23 +859,34 @@ pub(crate) fn install(
                         match putio::folders::restore_trash_files(&client, &token, &[file_id]).await
                         {
                             Ok(()) => {
-                                trash_items
-                                    .write()
-                                    .unwrap()
-                                    .retain(|item| item.id != file_id);
+                                let still_current = super::auth::commit_if_current(generation, || {
+                                    trash_items
+                                        .write()
+                                        .unwrap()
+                                        .retain(|item| item.id != file_id);
+                                });
+                                if !still_current {
+                                    return;
+                                }
                                 if !files_refreshing.swap(true, Ordering::Relaxed) {
                                     match putio::files::build_tree(client, token).await {
                                         Ok(new_tree) => {
-                                            if let Err(e) = files_store.write_tree(&new_tree) {
-                                                tracing::error!("write tree: {e}");
-                                            }
-                                            *tree.write().unwrap() = new_tree;
+                                            super::auth::commit_if_current(generation, || {
+                                                if let Err(e) = files_store.write_tree(&new_tree) {
+                                                    tracing::error!("write tree: {e}");
+                                                }
+                                                *tree.write().unwrap() = new_tree;
+                                                invalidate_tree_index();
+                                            });
                                         }
                                         Err(e) => warn!("tree refresh after restore failed: {e}"),
                                     }
                                     files_refreshing.store(false, Ordering::Relaxed);
                                 }
                                 let _ = weak.upgrade_in_event_loop(move |app| {
+                                    if super::auth::session_generation() != generation {
+                                        return;
+                                    }
                                     app.invoke_request_refresh();
                                     app.invoke_metadata_criteria_changed();
                                     app.invoke_auto_metadata_fetch_after_refresh();
@@ -1088,36 +1040,21 @@ pub(crate) fn install(
         let r = request_refresh.clone();
         let file_state = file_state.clone();
         move |id, item_type| {
+            let Ok(id) = id.parse::<u64>() else { return };
             let Some(app) = weak.upgrade() else {
                 return;
             };
             if app.get_files_trash_open() {
                 return;
             }
-            let tree_borrow = tree.read().unwrap();
-            let query_active = !app.get_files_query().is_empty();
-            let found = if query_active {
-                find_entry_by_id(&tree_borrow.root, id)
-            } else {
-                let current_path = path_stack.borrow().clone();
-                children_for_folder(&tree_borrow, *current_folder.borrow())
-                    .into_iter()
-                    .find(|entry| truncate_id(entry.file.id) == id)
-                    .map(|entry| (entry, current_path))
-                    .or_else(|| find_entry_by_id(&tree_borrow.root, id))
-            };
+            let index = tree_index(&tree.read().unwrap());
+            let found = index.entry(id);
             let Some((entry, location_stack)) = found else {
                 return;
             };
             if item_type.as_str() == "folder" {
                 let real_id = entry.file.id;
-                let folder_path =
-                    find_path_to_folder(&tree_borrow.root, real_id).unwrap_or_else(|| {
-                        let mut path = location_stack.clone();
-                        path.push((real_id, entry.file.name.clone()));
-                        path
-                    });
-                drop(tree_borrow);
+                let folder_path = index.path(real_id);
                 *current_folder.borrow_mut() = real_id;
                 *path_stack.borrow_mut() = folder_path;
                 app.set_files_query("".into());
@@ -1217,28 +1154,23 @@ pub(crate) fn install(
         let config = config.clone();
         let rt = rt.clone();
         move |action, id| {
+            let Ok(id) = id.parse::<u64>() else { return };
             info!("menu action: {action} on {id}");
             let Some(app) = weak.upgrade() else {
                 return;
             };
 
-            let tree_borrow = tree.read().unwrap();
+            let index = tree_index(&tree.read().unwrap());
             match action.as_str() {
                 "open-folder" => {
-                    let Some((entry, _)) = find_entry_by_id(&tree_borrow.root, id) else {
+                    let Some((entry, _)) = index.entry(id) else {
                         return;
                     };
                     if entry.file.file_type != "FOLDER" {
                         return;
                     }
                     let real_id = entry.file.id;
-                    let folder_path = find_path_to_folder(&tree_borrow.root, real_id)
-                        .unwrap_or_else(|| {
-                            let mut path = path_stack.borrow().clone();
-                            path.push((real_id, entry.file.name.clone()));
-                            path
-                        });
-                    drop(tree_borrow);
+                    let folder_path = index.path(real_id);
                     *current_folder.borrow_mut() = real_id;
                     *path_stack.borrow_mut() = folder_path;
                     app.set_files_query("".into());
@@ -1247,8 +1179,7 @@ pub(crate) fn install(
                     request_refresh();
                 }
                 "watched" => {
-                    let Some((entry, location_stack)) = find_entry_by_id(&tree_borrow.root, id)
-                    else {
+                    let Some((entry, location_stack)) = index.entry(id) else {
                         return;
                     };
                     let file_id = entry.file.id;
@@ -1260,7 +1191,6 @@ pub(crate) fn install(
                             .map(|entry| entry.is_completed())
                             .unwrap_or(false)
                     };
-                    drop(tree_borrow);
                     watch_sync.mark_watched(file_id, !current);
                     request_refresh();
                     if app.get_detail_open() {
@@ -1276,103 +1206,28 @@ pub(crate) fn install(
                 }
                 "play" => {
                     let Some((queue, file_id)) =
-                        files_playback_queue(&app, &tree_borrow, *current_folder.borrow(), id)
+                        files_playback_queue(&app, &index, *current_folder.borrow(), id)
                     else {
                         app.set_player_title("Could not find the selected media file.".into());
                         app.set_view(VIEW_PLAYER);
                         return;
                     };
-                    drop(tree_borrow);
                     embedded_player.play_queue(&app, queue, file_id);
                 }
                 "rename" => {
-                    let Some((entry, _)) = find_entry_by_id(&tree_borrow.root, id) else {
+                    let Some((entry, _)) = index.entry(id) else {
                         return;
                     };
-                    let file_id = entry.file.id;
-                    let old_name = entry.file.name.clone();
-                    drop(tree_borrow);
-
-                    let weak = weak.clone();
-                    let client = client.clone();
-                    let config = config.clone();
-                    let tree = tree.clone();
-                    rt.spawn(async move {
-                        let new_name = tokio::task::spawn_blocking({
-                            let old_name = old_name.clone();
-                            move || {
-                                std::process::Command::new("zenity")
-                                    .args([
-                                        "--entry",
-                                        "--title=Rename",
-                                        "--text=Enter new name:",
-                                        &format!("--entry-text={old_name}"),
-                                    ])
-                                    .output()
-                                    .ok()
-                                    .filter(|o| o.status.success())
-                                    .and_then(|o| {
-                                        let s =
-                                            String::from_utf8_lossy(&o.stdout).trim().to_string();
-                                        if s.is_empty() {
-                                            None
-                                        } else {
-                                            Some(s)
-                                        }
-                                    })
-                            }
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-
-                        let Some(new_name) = new_name else {
-                            return;
-                        };
-                        let token = config.oauth_token();
-                        if token.is_empty() {
-                            return;
-                        }
-                        match putio::folders::rename_file(&client, &token, file_id, &new_name).await
-                        {
-                            Ok(()) => {
-                                let tree = tree.clone();
-                                let _ = weak.upgrade_in_event_loop(move |app| {
-                                    rename_entry_in_tree(
-                                        &mut tree.write().unwrap(),
-                                        file_id,
-                                        &new_name,
-                                    );
-                                    app.invoke_request_refresh();
-                                    toast::show(
-                                        &app,
-                                        ToastKind::Success,
-                                        "Renamed",
-                                        format!("Renamed to \"{new_name}\""),
-                                    );
-                                });
-                            }
-                            Err(e) => {
-                                warn!("rename failed: {e}");
-                                let _ = weak.upgrade_in_event_loop(move |app| {
-                                    toast::show(
-                                        &app,
-                                        ToastKind::Error,
-                                        "Rename failed",
-                                        e.to_string(),
-                                    );
-                                });
-                            }
-                        }
-                    });
+                    app.set_files_input_id(id.to_string().into());
+                    app.set_files_input_name(entry.file.name.into());
+                    app.set_files_input_action("rename".into());
                 }
                 "delete" => {
-                    let Some((entry, _)) = find_entry_by_id(&tree_borrow.root, id) else {
+                    let Some((entry, _)) = index.entry(id) else {
                         return;
                     };
                     let file_id = entry.file.id;
                     let file_name = entry.file.name.clone();
-                    drop(tree_borrow);
 
                     let confirmed = rfd::AsyncMessageDialog::new()
                         .set_title("Delete")
@@ -1419,50 +1274,68 @@ pub(crate) fn install(
 
     app.on_files_context_menu_action({
         let weak = app.as_weak();
-        let tree = tree.clone();
         let current_folder = current_folder.clone();
-        let client = client.clone();
-        let config = config.clone();
-        let rt = rt.clone();
         move |action| {
-            info!("context menu action: {action}");
-            if weak.upgrade().is_some_and(|app| app.get_files_trash_open()) {
+            let Some(app) = weak.upgrade() else { return };
+            if !app.get_files_trash_open() && action == "new-folder" {
+                app.set_files_input_id(current_folder.borrow().to_string().into());
+                app.set_files_input_name("".into());
+                app.set_files_input_action(action);
+            }
+        }
+    });
+
+    app.on_files_input_submit({
+        let weak = app.as_weak();
+        let rt = rt.clone();
+        move |action, id, name| {
+            let Some(app) = weak.upgrade() else { return };
+            let Ok(id) = id.parse::<u64>() else { return };
+            let name = name.trim().to_owned();
+            if name.is_empty() {
                 return;
             }
-
-            if action.as_str() == "new-folder" {
-                let parent_id = *current_folder.borrow();
-                let weak = weak.clone();
-                let client = client.clone();
-                let config = config.clone();
-                let tree = tree.clone();
+            app.set_files_input_action("".into());
+            let token = config.oauth_token();
+            if token.is_empty() {
+                return;
+            }
+            let weak = weak.clone();
+            let client = client.clone();
+            let tree = tree.clone();
+            if action == "rename" {
+                let file_id = id;
+                let new_name = name;
                 rt.spawn(async move {
-                    let folder_name = tokio::task::spawn_blocking(|| {
-                        std::process::Command::new("zenity")
-                            .args(["--entry", "--title=New Folder", "--text=Enter folder name:"])
-                            .output()
-                            .ok()
-                            .filter(|o| o.status.success())
-                            .and_then(|o| {
-                                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                                if s.is_empty() {
-                                    None
-                                } else {
-                                    Some(s)
-                                }
-                            })
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-
-                    let Some(name) = folder_name else {
-                        return;
-                    };
-                    let token = config.oauth_token();
-                    if token.is_empty() {
-                        return;
+                    match putio::folders::rename_file(&client, &token, file_id, &new_name).await {
+                        Ok(()) => {
+                            let tree = tree.clone();
+                            let _ = weak.upgrade_in_event_loop(move |app| {
+                                rename_entry_in_tree(
+                                    &mut tree.write().unwrap(),
+                                    file_id,
+                                    &new_name,
+                                );
+                                app.invoke_request_refresh();
+                                toast::show(
+                                    &app,
+                                    ToastKind::Success,
+                                    "Renamed",
+                                    format!("Renamed to \"{new_name}\""),
+                                );
+                            });
+                        }
+                        Err(e) => {
+                            warn!("rename failed: {e}");
+                            let _ = weak.upgrade_in_event_loop(move |app| {
+                                toast::show(&app, ToastKind::Error, "Rename failed", e.to_string());
+                            });
+                        }
                     }
+                });
+            } else if action == "new-folder" {
+                let parent_id = id;
+                rt.spawn(async move {
                     match putio::folders::create_folder(&client, &token, &name, parent_id).await {
                         Ok(new_folder) => {
                             let tree = tree.clone();
@@ -1497,4 +1370,65 @@ pub(crate) fn install(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_index_updates_after_nested_mutations() {
+        let mut tree = UnifiedDirectoryTree::default();
+        let folder = PutIoFile {
+            id: 7,
+            file_type: "FOLDER".into(),
+            ..Default::default()
+        };
+        tree.root.children.push(DirectoryNode {
+            file: Some(folder),
+            files: vec![PutIoFile {
+                id: 8,
+                size: 123,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let first = tree_index(&tree);
+        assert!(Rc::ptr_eq(&first, &tree_index(&tree)));
+        assert_eq!(first.total_size, 123);
+        assert_eq!(first.entries[&7].0.aggregate_size, 123);
+        assert!(rename_entry_in_tree(&mut tree, 7, "Renamed"));
+        assert_eq!(tree_index(&tree).path(7).last().unwrap().1, "Renamed");
+        assert!(delete_entry_from_tree(&mut tree, 8));
+        assert_eq!(tree_index(&tree).total_size, 0);
+        let new_folder = PutIoFile {
+            id: 9,
+            file_type: "FOLDER".into(),
+            ..Default::default()
+        };
+        assert!(insert_folder_in_tree(&mut tree, 7, new_folder));
+        assert_eq!(tree_index(&tree).children(7)[0].file.id, 9);
+    }
+
+    #[test]
+    fn colliding_low_bits_resolve_to_distinct_files_and_trash_items() {
+        let mut tree = UnifiedDirectoryTree::default();
+        let low = 17;
+        let high = low + (1u64 << 31);
+        tree.root.files = [low, high]
+            .map(|id| PutIoFile {
+                id,
+                name: id.to_string(),
+                ..Default::default()
+            })
+            .to_vec();
+        let index = TreeIndex::build(&tree);
+        for id in [low, high] {
+            let item = put_to_file_item(&index.entry(id).unwrap().0, "", &Default::default());
+            let parsed = item.id.parse::<u64>().unwrap();
+            assert_eq!(parsed, id);
+            assert_eq!(index.entry(parsed).unwrap().0.file.id, id);
+            assert_eq!(find_trash_file(&tree.root.files, parsed).unwrap().id, id);
+        }
+    }
 }
