@@ -755,6 +755,13 @@ pub(crate) fn install(
             let files_store = files_store.clone();
             let tree = tree.clone();
             let files_refreshing = files_refreshing.clone();
+            super::auth::spawn_storage_refresh(
+                weak.clone(),
+                client.clone(),
+                token.clone(),
+                generation,
+                &rt,
+            );
             rt.spawn(async move {
                 match putio::files::build_tree(client, token).await {
                     Ok(new_tree) => {
@@ -806,6 +813,13 @@ pub(crate) fn install(
             let client = client.clone();
             let trash_items = trash_items.clone();
             let trash_busy = trash_busy.clone();
+            super::auth::spawn_storage_refresh(
+                weak.clone(),
+                client.clone(),
+                token.clone(),
+                generation,
+                &rt,
+            );
             rt.spawn(async move {
                 match putio::folders::list_trash(&client, &token).await {
                     Ok(files) => {
@@ -912,7 +926,9 @@ pub(crate) fn install(
                                     return;
                                 }
                                 if !files_refreshing.swap(true, Ordering::Relaxed) {
-                                    match putio::files::build_tree(client, token).await {
+                                    match putio::files::build_tree(client.clone(), token.clone())
+                                        .await
+                                    {
                                         Ok(new_tree) => {
                                             super::auth::commit_if_current(generation, || {
                                                 if let Err(e) = files_store.write_tree(&new_tree) {
@@ -926,9 +942,17 @@ pub(crate) fn install(
                                     }
                                     files_refreshing.store(false, Ordering::Relaxed);
                                 }
+                                let storage =
+                                    putio::oauth::fetch_account_storage(&client, &token)
+                                        .await
+                                        .ok()
+                                        .flatten();
                                 let _ = weak.upgrade_in_event_loop(move |app| {
                                     if super::auth::session_generation() != generation {
                                         return;
+                                    }
+                                    if let Some(s) = storage {
+                                        super::auth::apply_account_storage(&app, &s);
                                     }
                                     app.invoke_request_refresh();
                                     app.invoke_metadata_criteria_changed();
@@ -978,7 +1002,15 @@ pub(crate) fn install(
                                     .write()
                                     .unwrap()
                                     .retain(|item| item.id != file_id);
+                                let storage =
+                                    putio::oauth::fetch_account_storage(&client, &token)
+                                        .await
+                                        .ok()
+                                        .flatten();
                                 let _ = weak.upgrade_in_event_loop(move |app| {
+                                    if let Some(s) = storage {
+                                        super::auth::apply_account_storage(&app, &s);
+                                    }
                                     app.invoke_request_refresh();
                                     toast::show(
                                         &app,
@@ -1051,7 +1083,7 @@ pub(crate) fn install(
                             return;
                         }
                         if !files_refreshing.swap(true, Ordering::Relaxed) {
-                            match putio::files::build_tree(client, token).await {
+                            match putio::files::build_tree(client.clone(), token.clone()).await {
                                 Ok(new_tree) => {
                                     super::auth::commit_if_current(generation, || {
                                         if let Err(e) = files_store.write_tree(&new_tree) {
@@ -1065,9 +1097,16 @@ pub(crate) fn install(
                             }
                             files_refreshing.store(false, Ordering::Relaxed);
                         }
+                        let storage = putio::oauth::fetch_account_storage(&client, &token)
+                            .await
+                            .ok()
+                            .flatten();
                         let _ = weak.upgrade_in_event_loop(move |app| {
                             if super::auth::session_generation() != generation {
                                 return;
+                            }
+                            if let Some(s) = storage {
+                                super::auth::apply_account_storage(&app, &s);
                             }
                             app.invoke_request_refresh();
                             app.invoke_metadata_criteria_changed();
@@ -1138,7 +1177,14 @@ pub(crate) fn install(
                             .write()
                             .unwrap()
                             .retain(|item| !deleted.contains(&item.id));
+                        let storage = putio::oauth::fetch_account_storage(&client, &token)
+                            .await
+                            .ok()
+                            .flatten();
                         let _ = weak.upgrade_in_event_loop(move |app| {
+                            if let Some(s) = storage {
+                                super::auth::apply_account_storage(&app, &s);
+                            }
                             app.invoke_request_refresh();
                             toast::show(
                                 &app,
@@ -1385,7 +1431,14 @@ pub(crate) fn install(
                         match putio::folders::delete_files(&client, &token, &[file_id]).await {
                             Ok(()) => {
                                 let tree = tree.clone();
+                                let storage = putio::oauth::fetch_account_storage(&client, &token)
+                                    .await
+                                    .ok()
+                                    .flatten();
                                 let _ = weak.upgrade_in_event_loop(move |app| {
+                                    if let Some(s) = storage {
+                                        super::auth::apply_account_storage(&app, &s);
+                                    }
                                     delete_entry_from_tree(&mut tree.write().unwrap(), file_id);
                                     app.set_detail_open(false);
                                     app.set_detail_item(empty_file_item());

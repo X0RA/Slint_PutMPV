@@ -47,11 +47,51 @@ pub async fn poll_token(client: &PutioClient, code: &str) -> Result<PollResult, 
     }
 }
 
-pub async fn check_token_validity(client: &PutioClient, token: &str) -> Result<bool, ApiError> {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AccountStorageInfo {
+    pub disk_used: u64,
+    pub disk_size: u64,
+    pub disk_avail: u64,
+    pub trash_size: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct AccountInfoResponse {
+    #[serde(default)]
+    info: AccountInfoBody,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AccountInfoBody {
+    #[serde(default)]
+    disk: AccountDiskInfo,
+    #[serde(default)]
+    trash_size: u64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AccountDiskInfo {
+    #[serde(default)]
+    used: u64,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    avail: u64,
+}
+
+pub async fn fetch_account_storage(
+    client: &PutioClient,
+    token: &str,
+) -> Result<Option<AccountStorageInfo>, ApiError> {
     let url = "https://api.put.io/v2/account/info";
-    match client.get_json::<serde_json::Value>(url, Some(token)).await {
-        Ok(_) => Ok(true),
-        Err(ApiError::Unauthorized) => Ok(false),
+    match client.get_json::<AccountInfoResponse>(url, Some(token)).await {
+        Ok(resp) => Ok(Some(AccountStorageInfo {
+            disk_used: resp.info.disk.used,
+            disk_size: resp.info.disk.size,
+            disk_avail: resp.info.disk.avail,
+            trash_size: resp.info.trash_size,
+        })),
+        Err(ApiError::Unauthorized) => Ok(None),
         Err(e) => Err(e),
     }
 }

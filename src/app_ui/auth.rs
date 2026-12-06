@@ -57,6 +57,101 @@ thread_local! {
     static DEVICE_CODE_TIMER: slint::Timer = slint::Timer::default();
 }
 
+pub(crate) fn format_compact_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    const TB: f64 = GB * 1024.0;
+
+    if bytes == 0 {
+        return "0 B".to_string();
+    }
+    let b = bytes as f64;
+    if b >= TB {
+        let s = format!("{:.2}", b / TB);
+        let trimmed = s.strip_suffix(".00").unwrap_or(&s);
+        format!("{trimmed} TB")
+    } else if b >= GB {
+        let s = format!("{:.2}", b / GB);
+        let trimmed = s.strip_suffix(".00").unwrap_or(&s);
+        format!("{trimmed} GB")
+    } else if b >= MB {
+        format!("{} MB", (b / MB).round() as u64)
+    } else if b >= KB {
+        format!("{} KB", (b / KB).round() as u64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_storage_share(part: u64, cap: u64, cap_label: &str) -> String {
+    if cap == 0 {
+        return String::new();
+    }
+    let pct = ((part as f64) / (cap as f64) * 100.0).clamp(0.0, 100.0);
+    format!("{pct:.1}% of {cap_label}")
+}
+
+pub(crate) fn apply_account_storage(app: &AppWindow, storage: &oauth::AccountStorageInfo) {
+    let total_used = storage.disk_used.max(storage.trash_size);
+    let trash = storage.trash_size;
+    let active_used = total_used.saturating_sub(trash);
+    let cap = storage.disk_size.max(total_used);
+    let free = cap.saturating_sub(total_used);
+
+    if cap > 0 {
+        let cap_label = format_compact_bytes(cap);
+        let total_label = format!("{} / {cap_label}", format_compact_bytes(total_used));
+        let cap_f = cap as f64;
+        app.set_account_storage_label(total_label.into());
+        app.set_account_storage_used_fraction(((active_used as f64) / cap_f).clamp(0.0, 1.0) as f32);
+        app.set_account_storage_trash_fraction(((trash as f64) / cap_f).clamp(0.0, 1.0) as f32);
+        app.set_account_storage_fill_fraction(((total_used as f64) / cap_f).clamp(0.0, 1.0) as f32);
+        app.set_account_storage_used_size(format_compact_bytes(active_used).into());
+        app.set_account_storage_used_pct(format_storage_share(active_used, cap, &cap_label).into());
+        app.set_account_storage_trash_size(format_compact_bytes(trash).into());
+        app.set_account_storage_trash_pct(format_storage_share(trash, cap, &cap_label).into());
+        app.set_account_storage_free_size(format_compact_bytes(free).into());
+        app.set_account_storage_free_pct(format_storage_share(free, cap, &cap_label).into());
+    } else {
+        clear_account_storage(app);
+    }
+}
+
+pub(crate) fn clear_account_storage(app: &AppWindow) {
+    app.set_account_storage_label("".into());
+    app.set_account_storage_used_fraction(0.0);
+    app.set_account_storage_trash_fraction(0.0);
+    app.set_account_storage_fill_fraction(0.0);
+    app.set_account_storage_used_size("".into());
+    app.set_account_storage_used_pct("".into());
+    app.set_account_storage_trash_size("".into());
+    app.set_account_storage_trash_pct("".into());
+    app.set_account_storage_free_size("".into());
+    app.set_account_storage_free_pct("".into());
+}
+
+pub(crate) fn spawn_storage_refresh(
+    weak: slint::Weak<AppWindow>,
+    client: PutioClient,
+    token: String,
+    generation: u64,
+    rt: &Arc<Runtime>,
+) {
+    if token.is_empty() {
+        return;
+    }
+    rt.spawn(async move {
+        if let Ok(Some(storage)) = oauth::fetch_account_storage(&client, &token).await {
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                if current(generation) {
+                    apply_account_storage(&app, &storage);
+                }
+            });
+        }
+    });
+}
+
 /// `m:ss`, rounding up so the label reads 10:00 at issuance and 0:00 only once expired.
 fn format_countdown(remaining: Duration) -> String {
     let secs = remaining.as_millis().div_ceil(1000) as u64;
@@ -136,8 +231,8 @@ impl AuthenticatedSessionRefresh {
             self.watch_sync.finish_initial_pull();
         };
         let validate = async {
-            let result = oauth::check_token_validity(&self.client, &self.token).await;
-            if matches!(result, Ok(false) | Err(ApiError::Unauthorized)) {
+            let result = oauth::fetch_account_storage(&self.client, &self.token).await;
+            if matches!(result, Ok(None) | Err(ApiError::Unauthorized)) {
                 let _commit = AUTH_COMMIT.lock().unwrap();
                 if current(generation) {
                     let next = AUTH_SESSION_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -153,17 +248,22 @@ impl AuthenticatedSessionRefresh {
                             app.invoke_files_go_root();
                             app.set_files_trash_open(false);
                             app.set_files_trash_count(0);
+                            clear_account_storage(&app);
                             app.set_loading_error(false);
                             app.set_view(VIEW_SPLASH);
                             app.invoke_request_refresh();
                         }
                     });
                 }
-            } else if result.is_ok() && !self.cached {
+            } else if let Ok(Some(storage)) = result {
+                let cached = self.cached;
                 let _ = self.weak.upgrade_in_event_loop(move |app| {
-                    if current(generation) && app.get_view() == VIEW_LOADING {
-                        app.set_view(VIEW_FILES);
-                        app.invoke_request_refresh();
+                    if current(generation) {
+                        apply_account_storage(&app, &storage);
+                        if !cached && app.get_view() == VIEW_LOADING {
+                            app.set_view(VIEW_FILES);
+                            app.invoke_request_refresh();
+                        }
                     }
                 });
             }
@@ -513,6 +613,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
             if let Some(app) = weak.upgrade() {
                 app.set_files_trash_open(false);
                 app.set_files_trash_count(0);
+                clear_account_storage(&app);
                 app.set_view(VIEW_SPLASH);
                 app.invoke_request_refresh();
             }
@@ -660,5 +761,14 @@ mod tests {
         assert_eq!(format_countdown(Duration::from_secs(65)), "1:05");
         assert_eq!(format_countdown(Duration::from_millis(1)), "0:01");
         assert_eq!(format_countdown(Duration::ZERO), "0:00");
+    }
+
+    #[test]
+    fn compact_bytes_formats_quota_and_trash_cleanly() {
+        assert_eq!(format_compact_bytes(0), "0 B");
+        assert_eq!(format_compact_bytes(81_144_912_458), "75.57 GB");
+        assert_eq!(format_compact_bytes(107_374_182_400), "100 GB");
+        assert_eq!(format_compact_bytes(1_099_511_627_776), "1 TB");
+        assert_eq!(format_compact_bytes(4_509_715_660), "4.20 GB");
     }
 }

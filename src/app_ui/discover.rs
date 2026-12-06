@@ -1,6 +1,6 @@
-//! Discover ("What's New") bridge: fetches live TMDB charts (airing TV, streaming,
-//! in-theaters, trending this week, and upcoming movies), caches poster & backdrop art,
-//! maps genre IDs and release dates, and binds `DiscoverItem` models to `AppWindow`.
+//! Discover ("What's New") bridge: queries TMDB `/discover/movie`, `/trending/movie/week`,
+//! and `/search/movie` with decade, year, genre, sort, and pagination support, caches
+//! poster artwork, and binds `DiscoverItem` models to `AppWindow`.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,16 +8,14 @@ use std::sync::{Arc, Mutex};
 
 use slint::{Color, ComponentHandle, ModelRc, VecModel};
 
-use crate::metadata::tmdb::{DiscoverChartEntry, DiscoverCharts, TMDBAPI};
+use crate::metadata::tmdb::{DiscoverBrowseQuery, DiscoverChartEntry, TMDBAPI};
 use crate::putio::watchlist::MediaKind;
 use crate::storage::matched_store::MatchedStore;
 use crate::storage::tmdb_store::TMDBStore;
 use crate::sync::watchlist_sync::WatchlistSyncService;
 use crate::{AppWindow, DiscoverItem};
 
-use super::media::{
-    download_backdrop_hd, download_posters, load_cached_backdrop, load_cached_poster,
-};
+use super::media::{download_posters, load_cached_poster};
 use super::Services;
 
 #[derive(Clone)]
@@ -31,14 +29,12 @@ struct DiscoverHandles {
 
 #[derive(Clone, Default)]
 struct CachedDiscover {
-    charts: DiscoverCharts,
-    loaded: bool,
-    active_filter: String,
-}
-
-struct MissingArtwork {
-    posters: Vec<String>,
-    hd_backdrops: Vec<String>,
+    entries: Vec<DiscoverChartEntry>,
+    loaded_key: Option<DiscoverBrowseQuery>,
+    page: i32,
+    total_pages: i32,
+    total_results: i32,
+    remote_search_active: bool,
 }
 
 pub(crate) fn tmdb_genre_names(ids: &[i32]) -> String {
@@ -77,41 +73,13 @@ pub(crate) fn tmdb_genre_names(ids: &[i32]) -> String {
         if let Some(label) = name {
             if !out.contains(&label) {
                 out.push(label);
-                if out.len() >= 3 {
+                if out.len() >= 2 {
                     break;
                 }
             }
         }
     }
     out.join(", ")
-}
-
-fn format_short_date(raw: &str) -> String {
-    let mut parts = raw.split('-');
-    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
-        return raw.to_string();
-    };
-    let month = match m {
-        "01" => "Jan",
-        "02" => "Feb",
-        "03" => "Mar",
-        "04" => "Apr",
-        "05" => "May",
-        "06" => "Jun",
-        "07" => "Jul",
-        "08" => "Aug",
-        "09" => "Sep",
-        "10" => "Oct",
-        "11" => "Nov",
-        "12" => "Dec",
-        _ => return raw.to_string(),
-    };
-    let day = d.trim_start_matches('0');
-    if day.is_empty() {
-        format!("{month} {y}")
-    } else {
-        format!("{month} {day}, {y}")
-    }
 }
 
 fn format_vote_count(count: i32) -> String {
@@ -145,153 +113,20 @@ fn tint_for_id(id: i32) -> (Color, Color) {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_item(
-    entry: &DiscoverChartEntry,
-    badge: &str,
-    channel: &str,
-    bucket: &str,
-    want_hd_backdrop: bool,
-    watchlist_keys: &HashSet<(i32, bool)>,
-    library_movies: &HashSet<i32>,
-    library_tv: &HashSet<i32>,
-    missing: &mut MissingArtwork,
-) -> DiscoverItem {
-    let is_tv = entry.is_tv();
-    let title = entry.display_title().trim();
-    let year = entry.release_year();
-    let rating = if entry.vote_average > 0.05 {
-        format!("{:.1}", entry.vote_average)
-    } else {
-        String::new()
-    };
-    let formatted_date = if !entry.raw_date().is_empty() {
-        format_short_date(entry.raw_date())
-    } else {
-        year.to_string()
-    };
-    let subtitle = if bucket == "upcoming" && !formatted_date.is_empty() {
-        formatted_date
-    } else if !formatted_date.is_empty() {
-        format!("{} · {formatted_date}", if is_tv { "TV" } else { "Movie" })
-    } else {
-        if is_tv { "TV Show" } else { "Movie" }.to_string()
-    };
-    let query = if year.is_empty() || is_tv {
-        title.to_string()
-    } else {
-        format!("{title} {year}")
-    };
-    let (tint, ink) = tint_for_id(entry.id);
-
-    let poster = if entry.poster_path.is_empty() {
-        Default::default()
-    } else if let Some(img) = load_cached_poster(&entry.poster_path) {
-        img
-    } else {
-        missing.posters.push(entry.poster_path.clone());
-        Default::default()
-    };
-
-    let backdrop = if !entry.backdrop_path.is_empty() {
-        if want_hd_backdrop {
-            missing.hd_backdrops.push(entry.backdrop_path.clone());
-        }
-        if let Some(img) = load_cached_backdrop(&entry.backdrop_path) {
-            img
-        } else {
-            missing.posters.push(entry.backdrop_path.clone());
-            poster.clone()
-        }
-    } else {
-        poster.clone()
-    };
-
-    let in_library = if is_tv {
-        library_tv.contains(&entry.id)
-    } else {
-        library_movies.contains(&entry.id)
-    };
-
-    DiscoverItem {
-        tmdb_id: entry.id,
-        title: title.into(),
-        is_tv,
-        year: year.into(),
-        rating: rating.into(),
-        badge: badge.into(),
-        channel: channel.into(),
-        subtitle: subtitle.into(),
-        overview: entry.overview.trim().into(),
-        bucket: bucket.into(),
-        query: query.into(),
-        tint,
-        ink,
-        in_watchlist: watchlist_keys.contains(&(entry.id, is_tv)),
-        in_library,
-        poster,
-        backdrop,
-        genres: tmdb_genre_names(&entry.genre_ids).into(),
-        vote_count: format_vote_count(entry.vote_count).into(),
-    }
-}
-
-fn build_interleaved_whats_new<'a>(
-    charts: &'a DiscoverCharts,
-    filter: &str,
-) -> Vec<(&'a DiscoverChartEntry, &'static str, &'static str, &'static str)> {
-    let mut out = Vec::new();
-    let mut seen: HashSet<(i32, bool)> = HashSet::new();
-    let mut push_unique =
-        |entry: &'a DiscoverChartEntry,
-         badge: &'static str,
-         channel: &'static str,
-         bucket: &'static str| {
-            if out.len() >= 12 || entry.id == 0 || entry.display_title().trim().is_empty() {
-                return;
-            }
-            if seen.insert((entry.id, entry.is_tv())) {
-                out.push((entry, badge, channel, bucket));
-            }
-        };
-
-    match filter {
-        "airing" => {
-            for e in charts.airing_tv.iter().take(12) {
-                push_unique(e, "AIRING NOW", "On the air", "airing");
-            }
-        }
-        "streaming" => {
-            for e in charts.streaming_movies.iter().take(12) {
-                push_unique(e, "STREAMING", "Digital release", "streaming");
-            }
-        }
-        "theaters" => {
-            for e in charts.in_theaters.iter().take(12) {
-                push_unique(e, "IN THEATERS", "Now playing", "theaters");
-            }
-        }
-        _ => {
-            let max_len = charts
-                .airing_tv
-                .len()
-                .max(charts.streaming_movies.len())
-                .max(charts.in_theaters.len())
-                .min(6);
-            for i in 0..max_len {
-                if let Some(e) = charts.airing_tv.get(i) {
-                    push_unique(e, "AIRING NOW", "On the air", "airing");
-                }
-                if let Some(e) = charts.streaming_movies.get(i) {
-                    push_unique(e, "STREAMING", "Digital release", "streaming");
-                }
-                if let Some(e) = charts.in_theaters.get(i) {
-                    push_unique(e, "IN THEATERS", "Now playing", "theaters");
-                }
-            }
-        }
-    }
-    out
+fn current_year_utc() -> i32 {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_secs() / 86_400) as i64)
+        .unwrap_or(20_000);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + if m <= 2 { 1 } else { 0 }) as i32
 }
 
 fn library_tmdb_ids(handles: &DiscoverHandles) -> (HashSet<i32>, HashSet<i32>) {
@@ -323,150 +158,300 @@ fn watchlist_key_set(handles: &DiscoverHandles) -> HashSet<(i32, bool)> {
         .collect()
 }
 
+fn current_browse_query(app: &AppWindow, include_search: bool, page: i32) -> DiscoverBrowseQuery {
+    DiscoverBrowseQuery {
+        decade: app.get_discover_decade(),
+        year: app.get_discover_year(),
+        genre_id: app.get_discover_genre_id(),
+        sort: app.get_discover_sort().to_string(),
+        search: if include_search {
+            app.get_discover_query().trim().to_string()
+        } else {
+            String::new()
+        },
+        page,
+    }
+}
+
+fn build_item(
+    entry: &DiscoverChartEntry,
+    upcoming_mode: bool,
+    now_year: i32,
+    watchlist_keys: &HashSet<(i32, bool)>,
+    library_movies: &HashSet<i32>,
+    library_tv: &HashSet<i32>,
+    missing_posters: &mut Vec<String>,
+) -> DiscoverItem {
+    let is_tv = entry.is_tv();
+    let title = entry.display_title().trim();
+    let year = entry.release_year();
+    let year_num = year.parse::<i32>().unwrap_or(0);
+    let rating = if entry.vote_average > 0.05 {
+        format!("{:.1}", entry.vote_average)
+    } else {
+        String::new()
+    };
+    let genres = tmdb_genre_names(&entry.genre_ids);
+    let in_library = if is_tv {
+        library_tv.contains(&entry.id)
+    } else {
+        library_movies.contains(&entry.id)
+    };
+
+    let badge = if upcoming_mode || year_num > now_year {
+        "Upcoming".to_string()
+    } else if in_library {
+        "In library".to_string()
+    } else if year_num == now_year {
+        "New".to_string()
+    } else if !rating.is_empty() {
+        format!("★ {rating}")
+    } else {
+        String::new()
+    };
+
+    let mut meta_parts: Vec<String> = Vec::new();
+    if !year.is_empty() {
+        meta_parts.push(year.to_string());
+    }
+    if !genres.is_empty() {
+        meta_parts.push(genres.clone());
+    }
+    if !rating.is_empty() && !badge.starts_with('★') {
+        meta_parts.push(format!("★ {rating}"));
+    }
+    let subtitle = meta_parts.join(" · ");
+
+    let query = if year.is_empty() || is_tv {
+        title.to_string()
+    } else {
+        format!("{title} {year}")
+    };
+    let (tint, ink) = tint_for_id(entry.id);
+
+    let poster = if entry.poster_path.is_empty() {
+        Default::default()
+    } else if let Some(img) = load_cached_poster(&entry.poster_path) {
+        img
+    } else {
+        missing_posters.push(entry.poster_path.clone());
+        Default::default()
+    };
+
+    DiscoverItem {
+        tmdb_id: entry.id,
+        title: title.into(),
+        is_tv,
+        year: year.into(),
+        rating: rating.into(),
+        badge: badge.into(),
+        channel: if is_tv { "TV" } else { "Movie" }.into(),
+        subtitle: subtitle.into(),
+        overview: entry.overview.trim().into(),
+        bucket: if upcoming_mode { "upcoming" } else { "browse" }.into(),
+        query: query.into(),
+        tint,
+        ink,
+        in_watchlist: watchlist_keys.contains(&(entry.id, is_tv)),
+        in_library,
+        poster,
+        backdrop: Default::default(),
+        genres: genres.into(),
+        vote_count: format_vote_count(entry.vote_count).into(),
+    }
+}
+
 fn apply_discover_models(
     app: &AppWindow,
     cached: &CachedDiscover,
     handles: &DiscoverHandles,
-) -> MissingArtwork {
+) -> Vec<String> {
     let watchlist_keys = watchlist_key_set(handles);
     let (library_movies, library_tv) = library_tmdb_ids(handles);
-    let mut missing = MissingArtwork {
-        posters: Vec::new(),
-        hd_backdrops: Vec::new(),
-    };
-
-    let filter = if cached.active_filter.is_empty() {
-        "all"
+    let upcoming_mode = app.get_discover_decade() < 0;
+    let now_year = current_year_utc();
+    let local_filter = if cached.remote_search_active {
+        String::new()
     } else {
-        cached.active_filter.as_str()
+        app.get_discover_query().trim().to_ascii_lowercase()
     };
 
-    let query = app.get_discover_query().trim().to_ascii_lowercase();
-    let matches_query = |item: &DiscoverItem| -> bool {
-        if query.is_empty() {
-            return true;
-        }
-        item.title.to_ascii_lowercase().contains(&query)
-            || item.genres.to_ascii_lowercase().contains(&query)
-            || item.year.to_ascii_lowercase().contains(&query)
-            || item.overview.to_ascii_lowercase().contains(&query)
-    };
-
-    let whats_new: Vec<DiscoverItem> = build_interleaved_whats_new(&cached.charts, filter)
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (entry, badge, channel, bucket))| {
-            build_item(
-                entry,
-                badge,
-                channel,
-                bucket,
-                idx < 3,
-                &watchlist_keys,
-                &library_movies,
-                &library_tv,
-                &mut missing,
-            )
-        })
-        .filter(|item| matches_query(item))
-        .collect();
-
-    let mut seen_trending = HashSet::new();
-    let trending: Vec<DiscoverItem> = cached
-        .charts
-        .trending_week
+    let mut missing_posters = Vec::new();
+    let items: Vec<DiscoverItem> = cached
+        .entries
         .iter()
-        .filter(|e| {
-            e.id != 0
-                && !e.display_title().trim().is_empty()
-                && seen_trending.insert((e.id, e.is_tv()))
-        })
-        .take(10)
         .map(|entry| {
             build_item(
                 entry,
-                "TRENDING",
-                if entry.is_tv() {
-                    "Trending TV"
-                } else {
-                    "Trending Movie"
-                },
-                "trending",
-                false,
+                upcoming_mode,
+                now_year,
                 &watchlist_keys,
                 &library_movies,
                 &library_tv,
-                &mut missing,
+                &mut missing_posters,
             )
         })
-        .filter(|item| matches_query(item))
+        .filter(|item| {
+            if local_filter.is_empty() {
+                return true;
+            }
+            item.title.to_ascii_lowercase().contains(&local_filter)
+                || item.genres.to_ascii_lowercase().contains(&local_filter)
+                || item.year.to_ascii_lowercase().contains(&local_filter)
+                || item.overview.to_ascii_lowercase().contains(&local_filter)
+        })
         .collect();
 
-    let mut seen_upcoming = HashSet::new();
-    let coming_soon: Vec<DiscoverItem> = cached
-        .charts
-        .coming_soon
-        .iter()
-        .filter(|e| {
-            e.id != 0
-                && !e.display_title().trim().is_empty()
-                && seen_upcoming.insert((e.id, e.is_tv()))
-        })
-        .take(10)
-        .map(|entry| {
-            build_item(
-                entry,
-                "UPCOMING",
-                "Coming soon",
-                "upcoming",
-                false,
-                &watchlist_keys,
-                &library_movies,
-                &library_tv,
-                &mut missing,
-            )
-        })
-        .filter(|item| matches_query(item))
-        .collect();
-
-    app.set_discover_whats_new_items(ModelRc::new(VecModel::from(whats_new)));
-    app.set_discover_trending_items(ModelRc::new(VecModel::from(trending)));
-    app.set_discover_coming_soon_items(ModelRc::new(VecModel::from(coming_soon)));
+    app.set_discover_whats_new_items(ModelRc::new(VecModel::from(items)));
+    app.set_discover_total_results(cached.total_results);
+    app.set_discover_has_more(
+        cached.page > 0 && cached.page < cached.total_pages && local_filter.is_empty(),
+    );
 
     let mut seen_paths = HashSet::new();
-    missing.posters.retain(|p| seen_paths.insert(p.clone()));
-    let mut seen_hd = HashSet::new();
-    missing.hd_backdrops.retain(|p| seen_hd.insert(p.clone()));
-    missing
+    missing_posters.retain(|p| seen_paths.insert(p.clone()));
+    missing_posters
 }
 
-fn spawn_artwork_fetch(
+fn spawn_poster_fetch(
     app: &AppWindow,
-    missing: MissingArtwork,
+    missing_posters: Vec<String>,
     gen: u64,
     cached: Arc<Mutex<CachedDiscover>>,
     generation: Arc<AtomicU64>,
     handles: DiscoverHandles,
 ) {
-    if missing.posters.is_empty() && missing.hd_backdrops.is_empty() {
+    if missing_posters.is_empty() {
         return;
     }
     let weak = app.as_weak();
     let rt = handles.rt.clone();
     rt.spawn(async move {
-        if !missing.posters.is_empty() {
-            download_posters(missing.posters).await;
-        }
-        for bp in missing.hd_backdrops {
-            download_backdrop_hd(bp).await;
-        }
+        download_posters(missing_posters).await;
         let _ = weak.upgrade_in_event_loop(move |app| {
             if generation.load(Ordering::SeqCst) != gen {
                 return;
             }
             let guard = cached.lock().unwrap();
-            if guard.loaded {
+            if guard.loaded_key.is_some() {
                 let _ = apply_discover_models(&app, &guard, &handles);
+            }
+        });
+    });
+}
+
+fn run_browse_fetch(
+    app: &AppWindow,
+    force: bool,
+    append: bool,
+    include_search: bool,
+    cached: Arc<Mutex<CachedDiscover>>,
+    generation: Arc<AtomicU64>,
+    handles: DiscoverHandles,
+) {
+    let has_key = handles.tmdb_api.active_key_source_label().is_some();
+    app.set_discover_has_tmdb_key(has_key);
+
+    if !has_key {
+        {
+            let mut guard = cached.lock().unwrap();
+            *guard = CachedDiscover::default();
+        }
+        app.set_discover_loading(false);
+        app.set_discover_loading_more(false);
+        app.set_discover_error("".into());
+        app.set_discover_whats_new_items(ModelRc::new(VecModel::from(
+            Vec::<DiscoverItem>::new(),
+        )));
+        app.set_discover_total_results(0);
+        app.set_discover_has_more(false);
+        return;
+    }
+
+    let next_page = if append {
+        let guard = cached.lock().unwrap();
+        if guard.page <= 0 || guard.page >= guard.total_pages {
+            return;
+        }
+        guard.page + 1
+    } else {
+        1
+    };
+
+    let query = current_browse_query(app, include_search, next_page);
+    let key = DiscoverBrowseQuery {
+        page: 1,
+        ..query.clone()
+    };
+
+    if !force && !append {
+        let guard = cached.lock().unwrap();
+        if guard.loaded_key.as_ref() == Some(&key) {
+            let missing = apply_discover_models(app, &guard, &handles);
+            drop(guard);
+            let gen = generation.load(Ordering::SeqCst);
+            spawn_poster_fetch(app, missing, gen, cached, generation, handles);
+            return;
+        }
+    }
+
+    let gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
+    if append {
+        app.set_discover_loading_more(true);
+    } else {
+        app.set_discover_loading(true);
+        app.set_discover_loading_more(false);
+    }
+    app.set_discover_error("".into());
+
+    let weak = app.as_weak();
+    let rt = handles.rt.clone();
+    let remote_search = !query.search.is_empty();
+    rt.spawn(async move {
+        let res = handles.tmdb_api.discover_browse(&query).await;
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            if generation.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            app.set_discover_loading(false);
+            app.set_discover_loading_more(false);
+            match res {
+                Ok(page_res) => {
+                    let missing = {
+                        let mut guard = cached.lock().unwrap();
+                        if append && guard.loaded_key.as_ref() == Some(&key) {
+                            let mut seen: HashSet<(i32, bool)> = guard
+                                .entries
+                                .iter()
+                                .map(|e| (e.id, e.is_tv()))
+                                .collect();
+                            for entry in page_res.results {
+                                if seen.insert((entry.id, entry.is_tv())) {
+                                    guard.entries.push(entry);
+                                }
+                            }
+                        } else {
+                            guard.entries = page_res.results;
+                            guard.loaded_key = Some(key);
+                        }
+                        guard.page = page_res.page;
+                        guard.total_pages = page_res.total_pages;
+                        guard.total_results = page_res.total_results;
+                        guard.remote_search_active = remote_search;
+                        apply_discover_models(&app, &guard, &handles)
+                    };
+                    spawn_poster_fetch(
+                        &app,
+                        missing,
+                        gen,
+                        cached.clone(),
+                        generation.clone(),
+                        handles.clone(),
+                    );
+                }
+                Err(err) => {
+                    app.set_discover_error(format!("Could not load Discover titles: {err}").into());
+                }
             }
         });
     });
@@ -489,116 +474,76 @@ pub(super) fn install(app: &AppWindow, services: &Services) {
         let generation = generation.clone();
         let handles = handles.clone();
         move |force| {
-            let Some(app) = weak.upgrade() else {
-                return;
-            };
-            let has_key = handles.tmdb_api.active_key_source_label().is_some();
-            app.set_discover_has_tmdb_key(has_key);
-
-            if !has_key {
-                {
-                    let mut guard = cached.lock().unwrap();
-                    guard.loaded = false;
-                    guard.charts = DiscoverCharts::default();
-                }
-                app.set_discover_loading(false);
-                app.set_discover_error("".into());
-                app.set_discover_whats_new_items(ModelRc::new(VecModel::from(Vec::<
-                    DiscoverItem,
-                >::new())));
-                app.set_discover_trending_items(ModelRc::new(VecModel::from(Vec::<
-                    DiscoverItem,
-                >::new())));
-                app.set_discover_coming_soon_items(ModelRc::new(VecModel::from(Vec::<
-                    DiscoverItem,
-                >::new())));
-                return;
-            }
-
-            if !force && cached.lock().unwrap().loaded {
-                let guard = cached.lock().unwrap();
-                let missing = apply_discover_models(&app, &guard, &handles);
-                drop(guard);
-                let gen = generation.load(Ordering::SeqCst);
-                spawn_artwork_fetch(
+            if let Some(app) = weak.upgrade() {
+                let remote_search = cached.lock().unwrap().remote_search_active
+                    && !app.get_discover_query().trim().is_empty();
+                run_browse_fetch(
                     &app,
-                    missing,
-                    gen,
+                    force,
+                    false,
+                    remote_search,
                     cached.clone(),
                     generation.clone(),
                     handles.clone(),
                 );
-                return;
             }
-
-            let gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
-            app.set_discover_loading(true);
-            app.set_discover_error("".into());
-
-            let weak = weak.clone();
-            let cached = cached.clone();
-            let generation = generation.clone();
-            let handles = handles.clone();
-            let rt = handles.rt.clone();
-            rt.spawn(async move {
-                let res = handles.tmdb_api.discover_charts().await;
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    if generation.load(Ordering::SeqCst) != gen {
-                        return;
-                    }
-                    app.set_discover_loading(false);
-                    match res {
-                        Ok(charts) => {
-                            let missing = {
-                                let mut guard = cached.lock().unwrap();
-                                guard.charts = charts;
-                                guard.loaded = true;
-                                apply_discover_models(&app, &guard, &handles)
-                            };
-                            spawn_artwork_fetch(
-                                &app,
-                                missing,
-                                gen,
-                                cached.clone(),
-                                generation.clone(),
-                                handles.clone(),
-                            );
-                        }
-                        Err(err) => {
-                            app.set_discover_error(
-                                format!("Could not load What's New: {err}").into(),
-                            );
-                        }
-                    }
-                });
-            });
         }
     });
 
-    app.on_discover_filter_changed({
+    app.on_discover_browse_changed({
         let weak = app.as_weak();
         let cached = cached.clone();
         let generation = generation.clone();
         let handles = handles.clone();
-        move |bucket| {
-            let Some(app) = weak.upgrade() else {
-                return;
-            };
-            let missing = {
-                let mut guard = cached.lock().unwrap();
-                guard.active_filter = bucket.to_string();
-                if guard.loaded {
-                    Some(apply_discover_models(&app, &guard, &handles))
-                } else {
-                    None
-                }
-            };
-            if let Some(missing) = missing {
-                let gen = generation.load(Ordering::SeqCst);
-                spawn_artwork_fetch(
+        move || {
+            if let Some(app) = weak.upgrade() {
+                run_browse_fetch(
                     &app,
-                    missing,
-                    gen,
+                    true,
+                    false,
+                    false,
+                    cached.clone(),
+                    generation.clone(),
+                    handles.clone(),
+                );
+            }
+        }
+    });
+
+    app.on_discover_load_more({
+        let weak = app.as_weak();
+        let cached = cached.clone();
+        let generation = generation.clone();
+        let handles = handles.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                let remote_search = cached.lock().unwrap().remote_search_active;
+                run_browse_fetch(
+                    &app,
+                    false,
+                    true,
+                    remote_search,
+                    cached.clone(),
+                    generation.clone(),
+                    handles.clone(),
+                );
+            }
+        }
+    });
+
+    app.on_discover_search_submitted({
+        let weak = app.as_weak();
+        let cached = cached.clone();
+        let generation = generation.clone();
+        let handles = handles.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                let has_query = !app.get_discover_query().trim().is_empty();
+                run_browse_fetch(
+                    &app,
+                    true,
+                    false,
+                    has_query,
                     cached.clone(),
                     generation.clone(),
                     handles.clone(),
@@ -610,13 +555,28 @@ pub(super) fn install(app: &AppWindow, services: &Services) {
     app.on_discover_query_changed({
         let weak = app.as_weak();
         let cached = cached.clone();
+        let generation = generation.clone();
         let handles = handles;
         move || {
             let Some(app) = weak.upgrade() else {
                 return;
             };
+            let query_empty = app.get_discover_query().trim().is_empty();
+            let was_remote = cached.lock().unwrap().remote_search_active;
+            if query_empty && was_remote {
+                run_browse_fetch(
+                    &app,
+                    true,
+                    false,
+                    false,
+                    cached.clone(),
+                    generation.clone(),
+                    handles.clone(),
+                );
+                return;
+            }
             let guard = cached.lock().unwrap();
-            if guard.loaded {
+            if guard.loaded_key.is_some() {
                 let _ = apply_discover_models(&app, &guard, &handles);
             }
         }

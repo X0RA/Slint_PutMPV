@@ -74,6 +74,46 @@ component PageTabButton inherits Rectangle {
     }
 }
 
+component MenuOptionRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    in property <bool> indented: false;
+    callback clicked();
+
+    height: 32px;
+    border-radius: 6px;
+    background: root.selected ? #A78BFA1F : (touch.has-hover ? #1C1C23 : transparent);
+
+    HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding-left: root.indented ? 22px : 10px;
+        padding-right: 10px;
+        spacing: 6px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: root.selected ? #C4B5FD : #E6E6EB;
+            font-size: 13px;
+            font-weight: root.selected ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            font-family: Theme.ui_font;
+        }
+
+        if (root.selected) : VerticalLayout {
+            alignment: center;
+            Icon { name: "check"; icon_size: 14px; tint: #C4B5FD; }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component FilterChipPill inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
@@ -598,17 +638,20 @@ export component DiscoverPage inherits FocusScope {
     in-out property <int> active_tab: 0;
     in property <bool> watchlist_enabled: true;
 
-    // What's New data
+    // What's New (Discover browser) data
     in property <[DiscoverItem]> whats_new_items;
-    in property <[DiscoverItem]> trending_items;
-    in property <[DiscoverItem]> coming_soon_items;
     in-out property <string> discover_query: "";
+    in-out property <int> discover_decade: 2020; // 0 = Any decade, -1 = Upcoming, 1870..=2020 = Decade
+    in-out property <int> discover_year: 0;      // 0 = All in decade, or exact year
+    in-out property <int> discover_genre_id: 0;  // 0 = Any genre, or TMDB movie genre id
+    in-out property <string> discover_sort: "pop-month";
+    in-out property <int> discover_view_mode: 0; // 0 = Grid, 1 = List
+    in property <int> discover_total_results: 0;
+    in property <bool> discover_has_more: false;
+    in property <bool> discover_loading_more: false;
     in property <bool> discover_loading: false;
     in property <string> discover_error: "";
     in property <bool> discover_has_tmdb_key: true;
-    in-out property <int> spotlight_idx: 0;
-    in-out property <string> new_filter: "all";
-    in-out property <int> trend_filter: 0; // 0 = All, 1 = Movies, 2 = TV
 
     // Watchlist data
     in property <[WatchlistItem]> watchlist_items;
@@ -639,8 +682,10 @@ export component DiscoverPage inherits FocusScope {
     // Callbacks
     callback tab_changed(int);
     callback discover_refresh(bool);
-    callback discover_filter_changed(string);
+    callback discover_browse_changed();
+    callback discover_load_more();
     callback discover_query_changed();
+    callback discover_search_submitted();
     callback watchlist_query_filter_changed();
     callback open_tmdb_settings();
     callback find_torrents(string);
@@ -657,22 +702,81 @@ export component DiscoverPage inherits FocusScope {
     callback magnet_sort_direction_toggled();
 
     private property <bool> compact: self.width <= 720px;
+    private property <bool> narrow_tools: self.width <= 960px;
     private property <length> pad: root.width < 900px ? 20px : 28px;
     private property <length> content_w: root.width - pad * 2;
+    private property <int> open_menu: 0; // 0=none, 1=decade, 2=genre, 3=sort
+    private property <length> menu_anchor_x: 0px;
     private property <length> filter_anchor_x: 0px;
     private property <length> filter_anchor_y: 0px;
     private property <int> active_filter_count:
         (root.f2160p ? 1 : 0) + (root.f1080p ? 1 : 0) + (root.f720p ? 1 : 0) +
         (root.fx265 ? 1 : 0) + (root.fx264 ? 1 : 0) + (root.fhdr ? 1 : 0);
     private property <int> wl_cols: content_w >= 860px ? 3 : (content_w >= 560px ? 2 : 1);
-    private property <int> wn_cols: content_w >= 880px ? 4 : (content_w >= 620px ? 3 : 2);
-    private property <int> trend_cols: content_w >= 960px ? 6 : (content_w >= 720px ? 4 : 3);
-    private property <int> soon_cols: content_w >= 880px ? 4 : (content_w >= 600px ? 2 : 1);
+    private property <int> grid_cols: max(2, floor((content_w + 16px) / 196px));
+    private property <bool> has_discover_filters: root.discover_decade != 0 || root.discover_genre_id != 0;
+
+    private property <string> decade_label:
+        root.discover_year > 0 ? "\{root.discover_year}" :
+        root.discover_decade < 0 ? "Upcoming" :
+        root.discover_decade >= 1870 ? "\{root.discover_decade}s" : "Any decade";
+
+    private property <string> genre_label:
+        root.discover_genre_id == 28 ? "Action" :
+        root.discover_genre_id == 12 ? "Adventure" :
+        root.discover_genre_id == 16 ? "Animation" :
+        root.discover_genre_id == 35 ? "Comedy" :
+        root.discover_genre_id == 80 ? "Crime" :
+        root.discover_genre_id == 99 ? "Documentary" :
+        root.discover_genre_id == 18 ? "Drama" :
+        root.discover_genre_id == 10751 ? "Family" :
+        root.discover_genre_id == 14 ? "Fantasy" :
+        root.discover_genre_id == 36 ? "History" :
+        root.discover_genre_id == 27 ? "Horror" :
+        root.discover_genre_id == 10402 ? "Music" :
+        root.discover_genre_id == 9648 ? "Mystery" :
+        root.discover_genre_id == 10749 ? "Romance" :
+        root.discover_genre_id == 878 ? "Science Fiction" :
+        root.discover_genre_id == 53 ? "Thriller" :
+        root.discover_genre_id == 10770 ? "TV Movie" :
+        root.discover_genre_id == 10752 ? "War" :
+        root.discover_genre_id == 37 ? "Western" : "Any genre";
+
+    private property <string> sort_short_label:
+        root.discover_sort == "name" ? "Film name" :
+        root.discover_sort == "date-new" ? "Newest" :
+        root.discover_sort == "date-old" ? "Earliest" :
+        root.discover_sort == "rate-high" ? "Highest rated" :
+        root.discover_sort == "rate-low" ? "Lowest rated" :
+        root.discover_sort == "len-short" ? "Shortest" :
+        root.discover_sort == "len-long" ? "Longest" :
+        root.discover_sort == "pop-all" ? "Popular all time" :
+        root.discover_sort == "pop-week" ? "Popular this week" :
+        root.discover_sort == "pop-year" ? "Popular this year" : "Popular this month";
+
+    private property <string> results_heading:
+        root.discover_query != "" ? "Search results" :
+        root.discover_decade < 0 ? "Upcoming releases" :
+        root.discover_sort == "pop-week" ? "New this week" :
+        root.sort_short_label;
+
+    private property <string> results_summary:
+        (root.discover_total_results > root.whats_new_items.length && root.discover_query == ""
+            ? "\{root.whats_new_items.length} of \{root.discover_total_results} titles"
+            : ("\{root.whats_new_items.length} " + (root.whats_new_items.length == 1 ? "title" : "titles")))
+        + (root.discover_decade != 0 ? " · " + root.decade_label : "")
+        + (root.discover_genre_id != 0 ? " · " + root.genre_label : "");
 
     focus-on-click: false;
 
     key-pressed(event) => {
+        if (event.text == Key.Escape && (root.open_menu != 0 || root.filter_menu_open)) {
+            root.open_menu = 0;
+            root.filter_menu_open = false;
+            return accept;
+        }
         if (event.text == "/") {
+            root.open_menu = 0;
             if (root.active_tab == 0) {
                 discover-search.focus_input();
                 return accept;
@@ -700,13 +804,46 @@ export component DiscoverPage inherits FocusScope {
         }
     }
 
+    function select_decade(d: int) {
+        root.discover_decade = d;
+        root.discover_year = 0;
+        root.open_menu = 0;
+        root.discover_browse_changed();
+    }
+
+    function select_year(y: int) {
+        root.discover_year = y;
+        root.open_menu = 0;
+        root.discover_browse_changed();
+    }
+
+    function select_genre(gid: int) {
+        root.discover_genre_id = gid;
+        root.open_menu = 0;
+        root.discover_browse_changed();
+    }
+
+    function select_sort(s: string) {
+        root.discover_sort = s;
+        root.open_menu = 0;
+        root.discover_browse_changed();
+    }
+
+    function clear_discover_filters() {
+        root.discover_decade = 0;
+        root.discover_year = 0;
+        root.discover_genre_id = 0;
+        root.open_menu = 0;
+        root.discover_browse_changed();
+    }
+
     Rectangle {
         width: parent.width;
         height: parent.height;
         background: Theme.bg;
     }
 
-    // Flush full-width 112px two-row header bar (matches page-headers.html)
+    // Flush full-width 112px two-row header bar (keeps app header shell; adds Discover browser Row 2 controls)
     Rectangle {
         x: 0px;
         y: 0px;
@@ -751,7 +888,7 @@ export component DiscoverPage inherits FocusScope {
                         count: root.whats_new_items.length > 0 ? root.whats_new_items.length : -1;
                         active: root.active_tab == 0;
                         compact: root.compact;
-                        clicked => { root.active_tab = 0; root.tab_changed(0); }
+                        clicked => { root.open_menu = 0; root.active_tab = 0; root.tab_changed(0); }
                     }
                 }
 
@@ -763,7 +900,7 @@ export component DiscoverPage inherits FocusScope {
                         count: root.watchlist_total_count > 0 ? root.watchlist_total_count : root.watchlist_items.length;
                         active: root.active_tab == 1;
                         compact: root.compact;
-                        clicked => { root.active_tab = 1; root.tab_changed(1); }
+                        clicked => { root.open_menu = 0; root.active_tab = 1; root.tab_changed(1); }
                     }
                 }
 
@@ -774,7 +911,7 @@ export component DiscoverPage inherits FocusScope {
                         icon_name: "magnet";
                         active: root.active_tab == 2;
                         compact: root.compact;
-                        clicked => { root.active_tab = 2; root.tab_changed(2); }
+                        clicked => { root.open_menu = 0; root.active_tab = 2; root.tab_changed(2); }
                     }
                 }
             }
@@ -799,7 +936,7 @@ export component DiscoverPage inherits FocusScope {
             background: #1A1A20;
         }
 
-        // Bottom row (53px): unified search input + contextual actions
+        // Bottom row (53px): unified search input + contextual controls
         HorizontalLayout {
             x: 0px;
             y: 59px;
@@ -813,8 +950,8 @@ export component DiscoverPage inherits FocusScope {
             VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 1;
-                min-width: root.compact ? 0px : 160px;
-                max-width: root.compact ? 9999px : 340px;
+                min-width: root.compact ? 0px : (root.active_tab == 0 ? 140px : 160px);
+                max-width: root.compact ? 9999px : (root.active_tab == 0 ? 300px : 340px);
 
                 Rectangle {
                     height: 36px;
@@ -828,6 +965,7 @@ export component DiscoverPage inherits FocusScope {
                         placeholder: "Search titles…";
                         shortcut: root.compact ? "" : "/";
                         edited => { root.discover_query_changed(); }
+                        accepted => { root.discover_search_submitted(); }
                     }
 
                     watchlist-search := SearchField {
@@ -852,6 +990,303 @@ export component DiscoverPage inherits FocusScope {
                 }
             }
 
+            // ── Tab 0 (What's New): Decade + Genre + Clear + Sort + Grid/List ──
+            if (root.active_tab == 0) : VerticalLayout {
+                alignment: center;
+                Rectangle { width: 1px; height: 20px; background: #26262E; }
+            }
+
+            if (root.active_tab == 0) : VerticalLayout {
+                alignment: center;
+                decade-btn := Rectangle {
+                    property <bool> is_set: root.discover_decade != 0;
+                    height: 36px;
+                    width: root.narrow_tools ? 36px : dec-row.preferred-width;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: self.is_set || root.open_menu == 1
+                        ? #A78BFA80
+                        : (dec-t.has-hover ? #343440 : #26262E);
+                    background: self.is_set || root.open_menu == 1
+                        ? #A78BFA1F
+                        : (dec-t.has-hover ? #1A1A21 : #121217);
+
+                    if (root.narrow_tools) : Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: "calendar";
+                        icon_size: 14px;
+                        tint: decade-btn.is_set || root.open_menu == 1 ? #C4B5FD : #E6E6EB;
+                    }
+
+                    dec-row := HorizontalLayout {
+                        visible: !root.narrow_tools;
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        spacing: 7px;
+                        height: parent.height;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                name: "calendar";
+                                icon_size: 14px;
+                                tint: decade-btn.is_set || root.open_menu == 1 ? #C4B5FD : #9A9AA6;
+                            }
+                        }
+
+                        Text {
+                            text: root.decade_label;
+                            color: decade-btn.is_set || root.open_menu == 1 ? #C4B5FD : #E6E6EB;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            font-family: Theme.ui_font;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                name: "chevron-down";
+                                icon_size: 12px;
+                                tint: decade-btn.is_set || root.open_menu == 1 ? #C4B5FD : #8A8A96;
+                            }
+                        }
+                    }
+
+                    dec-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.menu_anchor_x = decade-btn.absolute-position.x - root.absolute-position.x;
+                            root.open_menu = root.open_menu == 1 ? 0 : 1;
+                        }
+                    }
+                }
+            }
+
+            if (root.active_tab == 0) : VerticalLayout {
+                alignment: center;
+                genre-btn := Rectangle {
+                    property <bool> is_set: root.discover_genre_id != 0;
+                    height: 36px;
+                    width: root.narrow_tools ? 36px : gen-row.preferred-width;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: self.is_set || root.open_menu == 2
+                        ? #A78BFA80
+                        : (gen-t.has-hover ? #343440 : #26262E);
+                    background: self.is_set || root.open_menu == 2
+                        ? #A78BFA1F
+                        : (gen-t.has-hover ? #1A1A21 : #121217);
+
+                    if (root.narrow_tools) : Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: "tag";
+                        icon_size: 14px;
+                        tint: genre-btn.is_set || root.open_menu == 2 ? #C4B5FD : #E6E6EB;
+                    }
+
+                    gen-row := HorizontalLayout {
+                        visible: !root.narrow_tools;
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        spacing: 7px;
+                        height: parent.height;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                name: "tag";
+                                icon_size: 14px;
+                                tint: genre-btn.is_set || root.open_menu == 2 ? #C4B5FD : #9A9AA6;
+                            }
+                        }
+
+                        Text {
+                            text: root.genre_label;
+                            color: genre-btn.is_set || root.open_menu == 2 ? #C4B5FD : #E6E6EB;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            font-family: Theme.ui_font;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                name: "chevron-down";
+                                icon_size: 12px;
+                                tint: genre-btn.is_set || root.open_menu == 2 ? #C4B5FD : #8A8A96;
+                            }
+                        }
+                    }
+
+                    gen-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.menu_anchor_x = genre-btn.absolute-position.x - root.absolute-position.x;
+                            root.open_menu = root.open_menu == 2 ? 0 : 2;
+                        }
+                    }
+                }
+            }
+
+            if (root.active_tab == 0 && root.has_discover_filters) : VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 36px;
+                    width: clr-t.preferred-width + 14px;
+                    background: transparent;
+
+                    clr-t := Text {
+                        x: 7px;
+                        y: 0px;
+                        height: parent.height;
+                        text: "Clear";
+                        color: clr-touch.has-hover ? #EDEDF2 : #9A9AA6;
+                        font-size: 13px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        font-family: Theme.ui_font;
+                    }
+
+                    Rectangle {
+                        x: 7px;
+                        y: parent.height - 9px;
+                        width: clr-t.preferred-width;
+                        height: 1px;
+                        background: clr-touch.has-hover ? #EDEDF2 : #9A9AA688;
+                    }
+
+                    clr-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.clear_discover_filters(); }
+                    }
+                }
+            }
+
+            if (root.active_tab == 0 && !root.compact) : Rectangle { horizontal-stretch: 1; }
+
+            if (root.active_tab == 0) : VerticalLayout {
+                alignment: center;
+                sort-btn := Rectangle {
+                    height: 36px;
+                    width: root.narrow_tools ? 36px : srt-row.preferred-width;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: root.open_menu == 3 ? #A78BFA80 : (srt-t.has-hover ? #343440 : #26262E);
+                    background: root.open_menu == 3 ? #A78BFA1F : (srt-t.has-hover ? #1A1A21 : #121217);
+
+                    if (root.narrow_tools) : Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: "sort";
+                        icon_size: 14px;
+                        tint: root.open_menu == 3 ? #C4B5FD : #E6E6EB;
+                    }
+
+                    srt-row := HorizontalLayout {
+                        visible: !root.narrow_tools;
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        spacing: 7px;
+                        height: parent.height;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon { name: "sort"; icon_size: 14px; tint: #9A9AA6; }
+                        }
+
+                        if (root.width >= 1120px) : Text {
+                            text: "Sort";
+                            color: #8A8A96;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            font-family: Theme.ui_font;
+                        }
+
+                        Text {
+                            text: root.sort_short_label;
+                            color: #E6E6EB;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            font-family: Theme.ui_font;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon { name: "chevron-down"; icon_size: 12px; tint: #8A8A96; }
+                        }
+                    }
+
+                    srt-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.menu_anchor_x = sort-btn.absolute-position.x + sort-btn.width - root.absolute-position.x;
+                            root.open_menu = root.open_menu == 3 ? 0 : 3;
+                        }
+                    }
+                }
+            }
+
+            if (root.active_tab == 0) : VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: root.compact ? 68px : 72px;
+                    height: 36px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: #26262E;
+                    background: #121217;
+                    clip: true;
+
+                    HorizontalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        padding: 3px;
+                        spacing: 2px;
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 5px;
+                            background: root.discover_view_mode == 0 ? #24242C : (dg-t.has-hover ? #ffffff08 : transparent);
+                            Icon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                name: "grid";
+                                icon_size: 15px;
+                                tint: root.discover_view_mode == 0 ? #EDEDF2 : #8A8A96;
+                            }
+                            dg-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.discover_view_mode = 0; }
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 5px;
+                            background: root.discover_view_mode == 1 ? #24242C : (dl-t.has-hover ? #ffffff08 : transparent);
+                            Icon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                name: "list";
+                                icon_size: 15px;
+                                tint: root.discover_view_mode == 1 ? #EDEDF2 : #8A8A96;
+                            }
+                            dl-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.discover_view_mode = 1; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Tab 2 (Torrents) controls ──
             if (root.active_tab == 2) : VerticalLayout {
                 alignment: center;
                 Rectangle {
@@ -951,7 +1386,7 @@ export component DiscoverPage inherits FocusScope {
                 }
             }
 
-            if (!root.compact || root.active_tab == 0) : Rectangle { horizontal-stretch: 1; }
+            if (root.active_tab != 0 && !root.compact) : Rectangle { horizontal-stretch: 1; }
 
             if (root.compact && root.active_tab == 1) : VerticalLayout {
                 alignment: center;
@@ -1087,20 +1522,178 @@ export component DiscoverPage inherits FocusScope {
             width: root.width;
             padding-left: root.pad;
             padding-right: root.pad;
-            padding-top: 20px;
+            padding-top: 16px;
             padding-bottom: 44px;
-            spacing: 22px;
+            spacing: 16px;
             alignment: start;
 
             // ═════════════════════════════════════════════════════════════════
-            // TAB 0: WHAT'S NEW
+            // TAB 0: WHAT'S NEW (Discover Browser)
             // ═════════════════════════════════════════════════════════════════
             if root.active_tab == 0 : VerticalLayout {
                 width: root.content_w;
-                spacing: 26px;
+                spacing: 16px;
 
-                if root.whats_new_items.length == 0 && root.trending_items.length == 0 : Rectangle {
-                    width: parent.width;
+                // Year strip (only when a numeric decade 1870..=2020 is selected)
+                if (root.discover_decade >= 1870) : HorizontalLayout {
+                    width: root.content_w;
+                    height: 40px;
+                    spacing: 8px;
+
+                    // Earlier decade button
+                    Rectangle {
+                        width: 36px;
+                        height: 40px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: prev-dec-t.has-hover && root.discover_decade > 1870 ? #343440 : #26262E;
+                        background: prev-dec-t.has-hover && root.discover_decade > 1870 ? #121217 : #0B0B0F;
+                        opacity: root.discover_decade <= 1870 ? 0.35 : 1.0;
+
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: "chevron-left";
+                            icon_size: 14px;
+                            tint: prev-dec-t.has-hover && root.discover_decade > 1870 ? #EDEDF2 : #9A9AA6;
+                        }
+
+                        prev-dec-t := TouchArea {
+                            enabled: root.discover_decade > 1870;
+                            mouse-cursor: root.discover_decade > 1870 ? pointer : default;
+                            clicked => { root.select_decade(max(1870, root.discover_decade - 10)); }
+                        }
+                    }
+
+                    // Year pills strip: All {decade}s + 10 individual years
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 40px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: #1E1E25;
+                        background: #0B0B0F;
+
+                        HorizontalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            padding: 3px;
+                            spacing: 2px;
+
+                            all-yr-btn := Rectangle {
+                                property <bool> is_on: root.discover_year == 0;
+                                horizontal-stretch: 1.3;
+                                border-radius: 7px;
+                                background: self.is_on ? #24242C : (ay-t.has-hover ? #ffffff08 : transparent);
+
+                                Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: root.width < 760px ? "All" : "All \{root.discover_decade}s";
+                                    color: all-yr-btn.is_on ? #EDEDF2 : (ay-t.has-hover ? #EDEDF2 : #9A9AA6);
+                                    font-size: root.width < 760px ? 11.5px : 13px;
+                                    font-weight: all-yr-btn.is_on ? 600 : 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    font-family: Theme.mono_font;
+                                }
+
+                                ay-t := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select_year(0); }
+                                }
+                            }
+
+                            for offset in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] : yr-btn := Rectangle {
+                                property <int> yr: root.discover_decade + offset;
+                                property <bool> is_on: root.discover_year == self.yr;
+                                horizontal-stretch: 1;
+                                border-radius: 7px;
+                                background: self.is_on ? #A78BFA2E : (yb-t.has-hover ? #ffffff08 : transparent);
+
+                                Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: "\{yr-btn.yr}";
+                                    color: yr-btn.is_on ? #C4B5FD : (yb-t.has-hover ? #EDEDF2 : #9A9AA6);
+                                    font-size: root.width < 760px ? 11.5px : 13px;
+                                    font-weight: yr-btn.is_on ? 600 : 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    font-family: Theme.mono_font;
+                                }
+
+                                yb-t := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select_year(yr-btn.yr); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Later decade button
+                    Rectangle {
+                        width: 36px;
+                        height: 40px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: next-dec-t.has-hover && root.discover_decade < 2020 ? #343440 : #26262E;
+                        background: next-dec-t.has-hover && root.discover_decade < 2020 ? #121217 : #0B0B0F;
+                        opacity: root.discover_decade >= 2020 ? 0.35 : 1.0;
+
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: "chevron-right";
+                            icon_size: 14px;
+                            tint: next-dec-t.has-hover && root.discover_decade < 2020 ? #EDEDF2 : #9A9AA6;
+                        }
+
+                        next-dec-t := TouchArea {
+                            enabled: root.discover_decade < 2020;
+                            mouse-cursor: root.discover_decade < 2020 ? pointer : default;
+                            clicked => { root.select_decade(min(2020, root.discover_decade + 10)); }
+                        }
+                    }
+                }
+
+                // Results header (heading + mono summary + subtle spinner when loading)
+                HorizontalLayout {
+                    width: root.content_w;
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    padding-top: 4px;
+                    spacing: 10px;
+
+                    Text {
+                        text: root.results_heading;
+                        color: #EDEDF2;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        font-family: Theme.ui_font;
+                    }
+
+                    Text {
+                        text: root.results_summary;
+                        color: #8A8A96;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        font-family: Theme.mono_font;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    if root.discover_loading : VerticalLayout {
+                        alignment: center;
+                        LoadingSpinner { width: 14px; height: 14px; label: "Loading"; }
+                    }
+                }
+
+                // Empty / Loading / Error / No-Key card
+                if root.whats_new_items.length == 0 : Rectangle {
+                    width: root.content_w;
                     height: 196px;
                     border-radius: 12px;
                     border-width: 1px;
@@ -1119,10 +1712,10 @@ export component DiscoverPage inherits FocusScope {
                             spacing: 10px;
                             VerticalLayout {
                                 alignment: center;
-                                LoadingSpinner { width: 16px; height: 16px; label: "Loading What's New"; }
+                                LoadingSpinner { width: 16px; height: 16px; label: "Loading Discover"; }
                             }
                             Text {
-                                text: "Loading What's New from TMDB…";
+                                text: "Loading titles from TMDB…";
                                 color: Theme.text_dim;
                                 font-size: 13.5px;
                                 vertical-alignment: center;
@@ -1140,9 +1733,11 @@ export component DiscoverPage inherits FocusScope {
                         }
 
                         if !root.discover_loading && root.discover_error == "" : Text {
-                            text: root.discover_has_tmdb_key
-                                ? "No What's New charts loaded yet."
-                                : "Configure a TMDB API key in Settings to browse live What's New charts.";
+                            text: !root.discover_has_tmdb_key
+                                ? "Configure a TMDB API key in Settings to browse Discover."
+                                : root.discover_query != ""
+                                    ? "No titles match “\{root.discover_query}”. Press Enter to search all of TMDB."
+                                    : "No titles found for the selected filters.";
                             color: Theme.text_dim;
                             font-size: 13.5px;
                             horizontal-alignment: center;
@@ -1152,13 +1747,6 @@ export component DiscoverPage inherits FocusScope {
                         if !root.discover_loading : HorizontalLayout {
                             alignment: center;
                             spacing: 10px;
-                            if root.discover_has_tmdb_key : ButtonChip {
-                                height: 34px;
-                                label: "Retry";
-                                icon_name: "refresh";
-                                primary: true;
-                                clicked => { root.discover_refresh(true); }
-                            }
                             if !root.discover_has_tmdb_key || root.discover_error != "" : ButtonChip {
                                 height: 34px;
                                 label: "TMDB Settings";
@@ -1166,611 +1754,214 @@ export component DiscoverPage inherits FocusScope {
                                 primary: !root.discover_has_tmdb_key;
                                 clicked => { root.open_tmdb_settings(); }
                             }
-                            ButtonChip {
+                            if root.discover_has_tmdb_key && root.discover_error != "" : ButtonChip {
                                 height: 34px;
-                                label: "Search torrents";
-                                icon_name: "magnet";
-                                clicked => { root.active_tab = 2; root.tab_changed(2); }
+                                label: "Retry";
+                                icon_name: "refresh";
+                                primary: true;
+                                clicked => { root.discover_refresh(true); }
                             }
-                            if root.watchlist_enabled : ButtonChip {
+                            if root.discover_has_tmdb_key && root.discover_query != "" : ButtonChip {
                                 height: 34px;
-                                label: "Open Watchlist";
-                                icon_name: "bookmark";
-                                clicked => { root.active_tab = 1; root.tab_changed(1); }
+                                label: "Search TMDB";
+                                icon_name: "search";
+                                primary: true;
+                                clicked => { root.discover_search_submitted(); }
+                            }
+                            if root.discover_has_tmdb_key && root.has_discover_filters : ButtonChip {
+                                height: 34px;
+                                label: "Clear filters";
+                                clicked => { root.clear_discover_filters(); }
                             }
                         }
                     }
                 }
 
-                // Spotlight banner card (full-bleed backdrop + right-anchored poster)
-                if root.whats_new_items.length > 0 : spot-card := Rectangle {
-                    property <int> si: mod(root.spotlight_idx, min(3, root.whats_new_items.length));
-                    property <DiscoverItem> sp: root.whats_new_items[self.si];
+                // ── GRID VIEW (2:3 poster cards, minmax(180px, 1fr), gap 20px / 16px) ──
+                if root.whats_new_items.length > 0 && root.discover_view_mode == 0 : discover-grid := Rectangle {
+                    property <int> cols: root.grid_cols;
+                    property <length> card_w: (root.content_w - (self.cols - 1) * 16px) / self.cols;
+                    property <length> poster_h: self.card_w * 3 / 2;
+                    property <length> card_h: self.poster_h + 48px;
+                    property <int> rows: ceil(root.whats_new_items.length / self.cols);
 
-                    width: parent.width;
-                    height: spot-col.preferred-height;
-                    border-radius: 14px;
-                    border-width: 1px;
-                    border-color: #ffffff18;
-                    background: @linear-gradient(135deg, spot-card.sp.tint 0%, #141320 62%, Theme.panel 100%);
-                    clip: true;
+                    width: root.content_w;
+                    height: self.rows * self.card_h + max(0px, (self.rows - 1) * 20px);
+                    background: transparent;
 
-                    if spot-card.sp.backdrop.width > 0 : Image {
-                        x: 0px;
-                        y: 0px;
-                        width: parent.width;
-                        height: parent.height;
-                        source: spot-card.sp.backdrop;
-                        image-fit: cover;
-                        opacity: 0.42;
-                    }
-
-                    // Cinematic left-to-right readability scrim
-                    Rectangle {
-                        x: 0px;
-                        y: 0px;
-                        width: parent.width;
-                        height: parent.height;
-                        background: @linear-gradient(90deg, #0c0c12f0 0%, #0c0c12cc 52%, #0c0c1288 100%);
-                    }
-
-                    spot-col := VerticalLayout {
-                        width: parent.width;
-                        padding: 24px;
-                        spacing: 16px;
-
-                        // Top badge + carousel controls
-                        HorizontalLayout {
-                            height: 24px;
-                            spacing: 10px;
-
-                            Rectangle {
-                                height: 24px;
-                                width: sp-badge-row.preferred-width;
-                                border-radius: 12px;
-                                background: #a78bfa24;
-                                border-width: 1px;
-                                border-color: #a78bfa55;
-
-                                sp-badge-row := HorizontalLayout {
-                                    padding-left: 9px;
-                                    padding-right: 10px;
-                                    spacing: 5px;
-                                    height: parent.height;
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Icon { name: "flame"; icon_size: 11px; tint: Theme.accent_hi; }
-                                    }
-
-                                    Text {
-                                        text: spot-card.sp.badge;
-                                        color: Theme.accent_text;
-                                        font-size: 10.5px;
-                                        font-weight: 700;
-                                        letter-spacing: 0.6px;
-                                        vertical-alignment: center;
-                                        font-family: Theme.ui_font;
-                                    }
-                                }
-                            }
-
-                            Text {
-                                height: 24px;
-                                text: spot-card.sp.channel + (spot-card.sp.subtitle == "" ? "" : " · " + spot-card.sp.subtitle);
-                                color: #c8c8d4;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                                font-family: Theme.ui_font;
-                            }
-
-                            if root.whats_new_items.length > 1 : HorizontalLayout {
-                                spacing: 6px;
-                                alignment: end;
-
-                                for di in min(3, root.whats_new_items.length) : VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: di == spot-card.si ? 18px : 6px;
-                                        height: 6px;
-                                        border-radius: 3px;
-                                        background: di == spot-card.si ? Theme.accent : #ffffff38;
-                                        TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => { root.spotlight_idx = di; }
-                                        }
-                                    }
-                                }
-
-                                IconButton {
-                                    icon_name: "chevron-left";
-                                    tint: Theme.text_dim;
-                                    clicked => {
-                                        root.spotlight_idx = root.spotlight_idx <= 0 ? min(3, root.whats_new_items.length) - 1 : root.spotlight_idx - 1;
-                                    }
-                                }
-                                IconButton {
-                                    icon_name: "chevron-right";
-                                    tint: Theme.text_dim;
-                                    clicked => {
-                                        root.spotlight_idx = mod(root.spotlight_idx + 1, min(3, root.whats_new_items.length));
-                                    }
-                                }
-                            }
-                        }
-
-                        // Spotlight body + right-anchored poster
-                        HorizontalLayout {
-                            spacing: 24px;
-
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                spacing: 10px;
-                                alignment: end;
-
-                                Text {
-                                    text: spot-card.sp.title;
-                                    color: Theme.text;
-                                    font-size: 34px;
-                                    font-weight: 800;
-                                    letter-spacing: -0.8px;
-                                    wrap: word-wrap;
-                                    font-family: Theme.ui_font;
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-
-                                    if spot-card.sp.rating != "" : Text {
-                                        text: "★ " + spot-card.sp.rating + (spot-card.sp.vote_count == "" ? "" : " (" + spot-card.sp.vote_count + ")");
-                                        color: #fbbf24;
-                                        font-size: 13px;
-                                        font-weight: 700;
-                                        font-family: Theme.mono_font;
-                                        vertical-alignment: center;
-                                    }
-
-                                    Text {
-                                        text: (spot-card.sp.is_tv ? "TV Series" : "Movie")
-                                            + (spot-card.sp.year == "" ? "" : " · " + spot-card.sp.year)
-                                            + (spot-card.sp.genres == "" ? "" : " · " + spot-card.sp.genres);
-                                        color: #d8d8e4;
-                                        font-size: 13px;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        font-family: Theme.ui_font;
-                                    }
-                                }
-
-                                Text {
-                                    text: spot-card.sp.overview;
-                                    color: #d0cedb;
-                                    font-size: 13.5px;
-                                    wrap: word-wrap;
-                                    font-family: Theme.ui_font;
-                                }
-
-                                HorizontalLayout {
-                                    padding-top: 4px;
-                                    spacing: 10px;
-                                    alignment: start;
-
-                                    ButtonChip {
-                                        height: 38px;
-                                        label: "Find torrents";
-                                        icon_name: "magnet";
-                                        primary: true;
-                                        clicked => {
-                                            root.find_torrents(spot-card.sp.query == "" ? spot-card.sp.title : spot-card.sp.query);
-                                        }
-                                    }
-
-                                    ButtonChip {
-                                        height: 38px;
-                                        label: spot-card.sp.in_watchlist ? "On watchlist" : "Add to watchlist";
-                                        icon_name: spot-card.sp.in_watchlist ? "check" : "bookmark";
-                                        active: spot-card.sp.in_watchlist;
-                                        clicked => {
-                                            root.add_discover_to_watchlist(
-                                                spot-card.sp.tmdb_id,
-                                                spot-card.sp.is_tv,
-                                                spot-card.sp.title,
-                                                spot-card.sp.year
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Poster card cleanly anchored on right
-                            Rectangle {
-                                horizontal-stretch: 0;
-                                width: 144px;
-                                height: 214px;
-                                vertical-stretch: 0;
-                                border-radius: 11px;
-                                border-width: 1px;
-                                border-color: #ffffff2a;
-                                background: spot-card.sp.tint;
-                                clip: true;
-
-                                if spot-card.sp.poster.width > 0 : Image {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    source: spot-card.sp.poster;
-                                    image-fit: cover;
-                                }
-
-                                if spot-card.sp.poster.width == 0 : VerticalLayout {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    padding: 12px;
-                                    alignment: end;
-                                    Text {
-                                        text: spot-card.sp.title;
-                                        color: spot-card.sp.ink;
-                                        font-size: 16px;
-                                        font-weight: 800;
-                                        wrap: word-wrap;
-                                        font-family: Theme.ui_font;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // On Now section
-                if root.whats_new_items.length > 0 : VerticalLayout {
-                    spacing: 14px;
-
-                    HorizontalLayout {
-                        height: 30px;
-                        spacing: 10px;
-
-                        Text {
-                            text: "On now";
-                            color: Theme.text;
-                            font-size: 18px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                            font-family: Theme.ui_font;
-                        }
-
-                        Rectangle { horizontal-stretch: 1; }
-
-                        HorizontalLayout {
-                            spacing: 6px;
-                            FilterChipPill { label: "All"; active: root.new_filter == "all"; clicked => { root.new_filter = "all"; root.discover_filter_changed("all"); } }
-                            FilterChipPill { label: "Airing now"; active: root.new_filter == "airing"; clicked => { root.new_filter = "airing"; root.discover_filter_changed("airing"); } }
-                            FilterChipPill { label: "Streaming"; active: root.new_filter == "streaming"; clicked => { root.new_filter = "streaming"; root.discover_filter_changed("streaming"); } }
-                            FilterChipPill { label: "In theaters"; active: root.new_filter == "theaters"; clicked => { root.new_filter = "theaters"; root.discover_filter_changed("theaters"); } }
-                        }
-                    }
-
-                    // Responsive 4-col grid of On Now cards with backdrop artwork + genres + overview
-                    wn-grid := Rectangle {
-                        property <int> cols: root.wn_cols;
-                        property <length> card-w: (root.content_w - (self.cols - 1) * 12px) / self.cols;
-                        property <length> card-h: 274px;
-                        property <int> count: min(root.whats_new_items.length, 8);
-                        property <int> rows: ceil(self.count / self.cols);
-
-                        width: root.content_w;
-                        height: self.rows * self.card-h + max(0px, (self.rows - 1) * 12px);
+                    for item[idx] in root.whats_new_items : card := Rectangle {
+                        x: mod(idx, discover-grid.cols) * (discover-grid.card_w + 16px);
+                        y: floor(idx / discover-grid.cols) * (discover-grid.card_h + 20px);
+                        width: discover-grid.card_w;
+                        height: discover-grid.card_h;
                         background: transparent;
 
-                        for idx in self.count : wn-card := Rectangle {
-                            property <DiscoverItem> it: root.whats_new_items[idx];
-                            x: mod(idx, wn-grid.cols) * (wn-grid.card-w + 12px);
-                            y: floor(idx / wn-grid.cols) * (wn-grid.card-h + 12px);
-                            width: wn-grid.card-w;
-                            height: wn-grid.card-h;
-                            border-radius: 11px;
+                        poster-box := Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: discover-grid.poster_h;
+                            border-radius: 10px;
                             border-width: 1px;
-                            border-color: Theme.border;
-                            background: Theme.panel;
+                            border-color: card-t.has-hover ? #2A2A33 : #1E1E25;
+                            background: item.poster.width > 0 ? #14141A : item.tint;
                             clip: true;
 
-                            // Top art band with TMDB backdrop photo + dark gradient overlay
-                            Rectangle {
-                                x: 0px;
-                                y: 0px;
+                            if item.poster.width > 0 : Image {
                                 width: parent.width;
-                                height: 136px;
-                                background: wn-card.it.tint;
-                                clip: true;
-
-                                if wn-card.it.backdrop.width > 0 : Image {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    source: wn-card.it.backdrop;
-                                    image-fit: cover;
-                                }
-
-                                Rectangle {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    background: @linear-gradient(180deg, #0b0b0f44 0%, #0b0b0f66 45%, #0b0b0fec 100%);
-                                }
-
-                                VerticalLayout {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    padding: 11px;
-
-                                    HorizontalLayout {
-                                        height: 20px;
-
-                                        Rectangle {
-                                            height: 19px;
-                                            width: b-t.preferred-width + 12px;
-                                            border-radius: 5px;
-                                            background: #0b0b0fd8;
-                                            border-width: 1px;
-                                            border-color: #ffffff22;
-
-                                            b-t := Text {
-                                                width: parent.width;
-                                                height: parent.height;
-                                                text: wn-card.it.badge;
-                                                color: wn-card.it.ink;
-                                                font-size: 9.5px;
-                                                font-weight: 700;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
-                                                font-family: Theme.ui_font;
-                                            }
-                                        }
-
-                                        Rectangle { horizontal-stretch: 1; }
-
-                                        if wn-card.it.rating != "" : Rectangle {
-                                            height: 19px;
-                                            width: r-t.preferred-width + 12px;
-                                            border-radius: 5px;
-                                            background: #0b0b0fd8;
-
-                                            r-t := Text {
-                                                width: parent.width;
-                                                height: parent.height;
-                                                text: "★ " + wn-card.it.rating;
-                                                color: #fbbf24;
-                                                font-size: 10px;
-                                                font-weight: 600;
-                                                font-family: Theme.mono_font;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                    }
-
-                                    Rectangle { vertical-stretch: 1; }
-
-                                    Text {
-                                        text: wn-card.it.channel + " · " + wn-card.it.subtitle;
-                                        color: #e4e4eecc;
-                                        font-size: 10.5px;
-                                        font-weight: 600;
-                                        overflow: elide;
-                                        font-family: Theme.ui_font;
-                                    }
-
-                                    Text {
-                                        text: wn-card.it.title;
-                                        color: #ffffff;
-                                        font-size: 16px;
-                                        font-weight: 800;
-                                        overflow: elide;
-                                        font-family: Theme.ui_font;
-                                    }
-                                }
+                                height: parent.height;
+                                source: item.poster;
+                                image-fit: cover;
                             }
 
-                            // Card body (genres + synopsis + actions)
-                            VerticalLayout {
-                                x: 0px;
-                                y: 136px;
+                            if item.poster.width == 0 : VerticalLayout {
                                 width: parent.width;
-                                height: parent.height - 136px;
-                                padding: 12px;
-                                spacing: 7px;
+                                height: parent.height;
+                                padding: 14px;
+                                alignment: center;
+                                spacing: 8px;
 
-                                if wn-card.it.genres != "" : Text {
-                                    text: wn-card.it.genres;
-                                    color: Theme.accent_text;
-                                    font-size: 11px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Icon { name: "film"; icon_size: 24px; tint: item.ink; opacity: 0.65; }
+                                }
+
+                                Text {
+                                    text: item.title;
+                                    color: item.ink;
+                                    font-size: 12.5px;
                                     font-weight: 600;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
                                     overflow: elide;
                                     font-family: Theme.ui_font;
                                 }
+                            }
 
-                                Rectangle {
-                                    vertical-stretch: 1;
-                                    clip: true;
-                                    background: transparent;
+                            // Subtle dark bottom gradient on hover for action legibility
+                            if card-t.has-hover : Rectangle {
+                                x: 0px;
+                                y: parent.height - 64px;
+                                width: parent.width;
+                                height: 64px;
+                                background: @linear-gradient(180deg, #07070A00 0%, #07070AD9 100%);
+                            }
 
-                                    Text {
-                                        width: parent.width;
-                                        text: wn-card.it.overview != "" ? wn-card.it.overview : wn-card.it.subtitle;
-                                        color: Theme.text_dim;
-                                        font-size: 11.5px;
-                                        wrap: word-wrap;
-                                        font-family: Theme.ui_font;
+                            // Click anywhere on poster to find torrents
+                            card-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.find_torrents(item.query); }
+                            }
+
+                            // Top-left mono badge (New / Upcoming / In library / ★ rating)
+                            if item.badge != "" : Rectangle {
+                                x: 8px;
+                                y: 8px;
+                                height: 20px;
+                                width: bd-t.preferred-width + 12px;
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: item.in_library ? #4ade8066 : #A78BFA66;
+                                background: #0B0B0FD9;
+
+                                bd-t := Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: item.badge;
+                                    color: item.in_library ? Theme.success_text : #C4B5FD;
+                                    font-size: 10px;
+                                    font-weight: 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    font-family: Theme.mono_font;
+                                }
+                            }
+
+                            // Top-right quick Watchlist toggle (visible when saved or hovering)
+                            if (root.watchlist_enabled) : Rectangle {
+                                x: parent.width - 36px;
+                                y: 8px;
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 7px;
+                                border-width: 1px;
+                                border-color: item.in_watchlist ? #A78BFA80 : (bm-t.has-hover ? #3A3A48 : #26262E);
+                                background: item.in_watchlist ? #1E1833E6 : #0B0B0FD9;
+                                opacity: (item.in_watchlist || card-t.has-hover || bm-t.has-hover) ? 1.0 : 0.0;
+
+                                Icon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    name: "bookmark";
+                                    icon_size: 13px;
+                                    tint: item.in_watchlist ? #C4B5FD : #EDEDF2;
+                                }
+
+                                bm-t := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.add_discover_to_watchlist(
+                                            item.tmdb_id,
+                                            item.is_tv,
+                                            item.title,
+                                            item.year
+                                        );
                                     }
                                 }
+                            }
+
+                            // Hover hint pill at bottom of poster
+                            if (card-t.has-hover) : Rectangle {
+                                x: 10px;
+                                y: parent.height - 38px;
+                                width: parent.width - 20px;
+                                height: 28px;
+                                border-radius: 7px;
+                                background: Theme.accent;
 
                                 HorizontalLayout {
-                                    height: 30px;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    alignment: center;
                                     spacing: 6px;
 
-                                    ButtonChip {
-                                        horizontal-stretch: 1;
-                                        height: 30px;
-                                        label: "Torrents";
-                                        icon_name: "magnet";
-                                        center_content: true;
-                                        clicked => {
-                                            root.find_torrents(wn-card.it.query == "" ? wn-card.it.title : wn-card.it.query);
-                                        }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Icon { name: "magnet"; icon_size: 12px; tint: Theme.bg; }
                                     }
 
-                                    ButtonChip {
-                                        height: 30px;
-                                        label: wn-card.it.in_watchlist ? "Saved" : "Watchlist";
-                                        icon_name: wn-card.it.in_watchlist ? "check" : "bookmark";
-                                        active: wn-card.it.in_watchlist;
-                                        clicked => {
-                                            root.add_discover_to_watchlist(
-                                                wn-card.it.tmdb_id,
-                                                wn-card.it.is_tv,
-                                                wn-card.it.title,
-                                                wn-card.it.year
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Trending this week section
-                if root.trending_items.length > 0 : VerticalLayout {
-                    spacing: 14px;
-
-                    HorizontalLayout {
-                        height: 28px;
-                        spacing: 12px;
-
-                        Text {
-                            text: "Trending this week";
-                            color: Theme.text;
-                            font-size: 18px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                            font-family: Theme.ui_font;
-                        }
-
-                        Rectangle { horizontal-stretch: 1; }
-
-                        Text {
-                            text: "TMDB weekly chart";
-                            color: Theme.text_mute;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                            font-family: Theme.ui_font;
-                        }
-                    }
-
-                    HorizontalLayout {
-                        width: root.content_w;
-                        spacing: 12px;
-
-                        for idx in min(root.trending_items.length, root.trend_cols) : tr-col := VerticalLayout {
-                            property <DiscoverItem> t: root.trending_items[idx];
-                            horizontal-stretch: 1;
-                            spacing: 7px;
-
-                            Rectangle {
-                                height: 196px;
-                                border-radius: 10px;
-                                border-width: 1px;
-                                border-color: tr-t.has-hover ? Theme.border_hi : #ffffff14;
-                                background: tr-col.t.tint;
-                                clip: true;
-
-                                if tr-col.t.poster.width > 0 : Image {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    source: tr-col.t.poster;
-                                    image-fit: cover;
-                                }
-
-                                // Rank pill
-                                Rectangle {
-                                    x: 7px;
-                                    y: 7px;
-                                    height: 20px;
-                                    width: rk-t.preferred-width + 10px;
-                                    border-radius: 5px;
-                                    background: #0b0b0fd8;
-
-                                    rk-t := Text {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        text: "#\{idx + 1}";
-                                        color: Theme.text;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        font-family: Theme.mono_font;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                // Rating pill
-                                if tr-col.t.rating != "" : Rectangle {
-                                    x: parent.width - self.width - 7px;
-                                    y: 7px;
-                                    height: 20px;
-                                    width: tr-r.preferred-width + 10px;
-                                    border-radius: 5px;
-                                    background: #0b0b0fd8;
-
-                                    tr-r := Text {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        text: "★ " + tr-col.t.rating;
-                                        color: #fbbf24;
-                                        font-size: 10px;
-                                        font-weight: 600;
-                                        font-family: Theme.mono_font;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                if tr-col.t.poster.width == 0 : VerticalLayout {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    padding: 10px;
-                                    alignment: end;
                                     Text {
-                                        text: tr-col.t.title;
-                                        color: tr-col.t.ink;
-                                        font-size: 14px;
-                                        font-weight: 800;
-                                        wrap: word-wrap;
+                                        text: "Find torrents";
+                                        color: Theme.bg;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
                                         font-family: Theme.ui_font;
                                     }
                                 }
-
-                                tr-t := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.find_torrents(tr-col.t.title); }
-                                }
                             }
+                        }
+
+                        // Card title + year/genre meta below poster
+                        VerticalLayout {
+                            x: 2px;
+                            y: discover-grid.poster_h + 10px;
+                            width: parent.width - 4px;
+                            spacing: 3px;
 
                             Text {
-                                text: tr-col.t.title;
-                                color: Theme.text;
-                                font-size: 12.5px;
+                                text: item.title;
+                                color: #EDEDF2;
+                                font-size: 14px;
                                 font-weight: 600;
                                 overflow: elide;
                                 font-family: Theme.ui_font;
                             }
 
                             Text {
-                                text: (tr-col.t.is_tv ? "TV" : "Movie")
-                                    + (tr-col.t.year == "" ? "" : " · " + tr-col.t.year)
-                                    + (tr-col.t.genres == "" ? "" : " · " + tr-col.t.genres);
-                                color: Theme.text_mute;
-                                font-size: 11px;
+                                text: item.subtitle;
+                                color: #8A8A96;
+                                font-size: 12px;
                                 overflow: elide;
                                 font-family: Theme.ui_font;
                             }
@@ -1778,150 +1969,197 @@ export component DiscoverPage inherits FocusScope {
                     }
                 }
 
-                // Coming soon section
-                if root.coming_soon_items.length > 0 : VerticalLayout {
-                    spacing: 14px;
+                // ── LIST VIEW ──
+                if root.whats_new_items.length > 0 && root.discover_view_mode == 1 : Rectangle {
+                    width: root.content_w;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: #1E1E25;
+                    background: Theme.panel;
+                    clip: true;
 
-                    HorizontalLayout {
-                        height: 26px;
-                        spacing: 10px;
+                    VerticalLayout {
+                        width: parent.width;
+                        spacing: 0px;
 
-                        Text {
-                            text: "Coming soon";
-                            color: Theme.text;
-                            font-size: 18px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                            font-family: Theme.ui_font;
-                        }
+                        for item[idx] in root.whats_new_items : Rectangle {
+                            width: parent.width;
+                            height: 82px;
+                            background: lr-t.has-hover ? #ffffff05 : transparent;
 
-                        Text {
-                            text: "Save to your watchlist to grab once out";
-                            color: Theme.text_mute;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                            font-family: Theme.ui_font;
-                        }
+                            lr-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.find_torrents(item.query); }
+                            }
 
-                        Rectangle { horizontal-stretch: 1; }
-                    }
+                            HorizontalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 14px;
 
-                    HorizontalLayout {
-                        width: root.content_w;
-                        spacing: 12px;
-
-                        for idx in min(root.coming_soon_items.length, root.soon_cols) : soon-card := Rectangle {
-                            property <DiscoverItem> cs: root.coming_soon_items[idx];
-                            horizontal-stretch: 1;
-                            height: 136px;
-                            border-radius: 11px;
-                            border-width: 1px;
-                            border-color: Theme.border;
-                            background: Theme.panel;
-
-                            VerticalLayout {
-                                padding: 12px;
-                                spacing: 10px;
-
-                                HorizontalLayout {
-                                    spacing: 11px;
-
+                                VerticalLayout {
+                                    alignment: center;
                                     Rectangle {
-                                        width: 46px;
-                                        height: 68px;
+                                        width: 44px;
+                                        height: 64px;
                                         border-radius: 6px;
-                                        background: soon-card.cs.tint;
                                         border-width: 1px;
-                                        border-color: #ffffff1c;
+                                        border-color: #1E1E25;
+                                        background: item.poster.width > 0 ? #14141A : item.tint;
                                         clip: true;
 
-                                        if soon-card.cs.poster.width > 0 : Image {
+                                        if item.poster.width > 0 : Image {
                                             width: parent.width;
                                             height: parent.height;
-                                            source: soon-card.cs.poster;
+                                            source: item.poster;
                                             image-fit: cover;
                                         }
 
-                                        if soon-card.cs.poster.width == 0 : Icon {
+                                        if item.poster.width == 0 : Icon {
                                             x: (parent.width - self.width) / 2;
                                             y: (parent.height - self.height) / 2;
-                                            name: soon-card.cs.is_tv ? "media" : "film";
+                                            name: "film";
                                             icon_size: 16px;
-                                            tint: soon-card.cs.ink;
-                                        }
-                                    }
-
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        alignment: center;
-                                        spacing: 3px;
-
-                                        Text {
-                                            text: soon-card.cs.title;
-                                            color: Theme.text;
-                                            font-size: 13px;
-                                            font-weight: 600;
-                                            overflow: elide;
-                                            font-family: Theme.ui_font;
-                                        }
-
-                                        Text {
-                                            text: soon-card.cs.genres != ""
-                                                ? soon-card.cs.genres
-                                                : (soon-card.cs.channel + " · " + (soon-card.cs.is_tv ? "TV" : "Movie"));
-                                            color: Theme.accent_text;
-                                            font-size: 11px;
-                                            overflow: elide;
-                                            font-family: Theme.ui_font;
-                                        }
-
-                                        if soon-card.cs.overview != "" : Text {
-                                            text: soon-card.cs.overview;
-                                            color: Theme.text_mute;
-                                            font-size: 11px;
-                                            overflow: elide;
-                                            font-family: Theme.ui_font;
+                                            tint: item.ink;
                                         }
                                     }
                                 }
 
-                                Rectangle { height: 1px; background: Theme.divider; }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    alignment: center;
+                                    spacing: 4px;
 
-                                HorizontalLayout {
-                                    height: 24px;
-                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
 
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Icon { name: "calendar"; icon_size: 12px; tint: Theme.text_mute; }
+                                        Text {
+                                            text: item.title;
+                                            color: #EDEDF2;
+                                            font-size: 14px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+
+                                        if item.badge != "" : VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                height: 18px;
+                                                width: lb-t.preferred-width + 10px;
+                                                border-radius: 4px;
+                                                border-width: 1px;
+                                                border-color: item.in_library ? #4ade8066 : #A78BFA66;
+                                                background: item.in_library ? #102418 : #A78BFA1A;
+
+                                                lb-t := Text {
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    text: item.badge;
+                                                    color: item.in_library ? Theme.success_text : #C4B5FD;
+                                                    font-size: 10px;
+                                                    font-weight: 500;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                    font-family: Theme.mono_font;
+                                                }
+                                            }
+                                        }
                                     }
 
                                     Text {
-                                        horizontal-stretch: 1;
-                                        text: soon-card.cs.subtitle;
-                                        color: Theme.text_dim;
-                                        font-size: 11.5px;
-                                        vertical-alignment: center;
+                                        text: item.subtitle;
+                                        color: #8A8A96;
+                                        font-size: 12px;
                                         overflow: elide;
                                         font-family: Theme.ui_font;
                                     }
 
+                                    if item.overview != "" : Text {
+                                        text: item.overview;
+                                        color: #7E7E8A;
+                                        font-size: 11.5px;
+                                        overflow: elide;
+                                        font-family: Theme.ui_font;
+                                    }
+                                }
+
+                                if root.watchlist_enabled : VerticalLayout {
+                                    alignment: center;
                                     ButtonChip {
-                                        height: 24px;
-                                        label: soon-card.cs.in_watchlist ? "Saved" : "Remind";
-                                        active: soon-card.cs.in_watchlist;
+                                        height: 30px;
+                                        label: item.in_watchlist ? "Saved" : "Watchlist";
+                                        icon_name: "bookmark";
+                                        active: item.in_watchlist;
                                         clicked => {
                                             root.add_discover_to_watchlist(
-                                                soon-card.cs.tmdb_id,
-                                                soon-card.cs.is_tv,
-                                                soon-card.cs.title,
-                                                soon-card.cs.year
+                                                item.tmdb_id,
+                                                item.is_tv,
+                                                item.title,
+                                                item.year
                                             );
                                         }
                                     }
                                 }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    ButtonChip {
+                                        height: 30px;
+                                        label: "Find torrents";
+                                        icon_name: "magnet";
+                                        primary: true;
+                                        clicked => { root.find_torrents(item.query); }
+                                    }
+                                }
                             }
+
+                            if idx < root.whats_new_items.length - 1 : Rectangle {
+                                x: 14px;
+                                y: parent.height - 1px;
+                                width: parent.width - 28px;
+                                height: 1px;
+                                background: #1A1A20;
+                            }
+                        }
+                    }
+                }
+
+                // Load more pagination button
+                if root.discover_has_more : HorizontalLayout {
+                    width: root.content_w;
+                    padding-top: 4px;
+                    alignment: center;
+
+                    Rectangle {
+                        height: 36px;
+                        width: lm-t.preferred-width + 32px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: lm-touch.has-hover ? #343440 : #26262E;
+                        background: lm-touch.has-hover ? #1A1A21 : #121217;
+
+                        lm-t := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: root.discover_loading_more ? "Loading more…" : "Load more titles";
+                            color: #E6E6EB;
+                            font-size: 13px;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-family: Theme.ui_font;
+                        }
+
+                        lm-touch := TouchArea {
+                            enabled: !root.discover_loading_more;
+                            mouse-cursor: !root.discover_loading_more ? pointer : default;
+                            clicked => { root.discover_load_more(); }
                         }
                     }
                 }
@@ -2254,6 +2492,236 @@ export component DiscoverPage inherits FocusScope {
                             download(m) => { root.magnet_download(m); }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Floating Dropdown Menus for Tab 0 (Decade, Genre, Sort)
+    if root.active_tab == 0 && root.open_menu != 0 : Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+
+        TouchArea { clicked => { root.open_menu = 0; } }
+
+        // Menu 1: Decade (200px wide, scrollable max 380px)
+        if root.open_menu == 1 : Rectangle {
+            x: max(12px, min(root.menu_anchor_x, root.width - 212px));
+            y: 108px;
+            width: 200px;
+            height: min(380px, root.height - 124px);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #2A2A33;
+            background: #131318;
+            clip: true;
+
+            TouchArea {}
+
+            ScrollView {
+                width: parent.width;
+                height: parent.height;
+                viewport-width: self.visible-width;
+                viewport-height: dec-menu-col.preferred-height;
+
+                dec-menu-col := VerticalLayout {
+                    width: parent.width;
+                    padding: 6px;
+                    spacing: 2px;
+
+                    MenuOptionRow {
+                        label: "Any decade";
+                        selected: root.discover_decade == 0;
+                        clicked => { root.select_decade(0); }
+                    }
+
+                    Rectangle { height: 1px; background: #23232B; }
+
+                    MenuOptionRow {
+                        label: "Upcoming";
+                        selected: root.discover_decade < 0;
+                        clicked => { root.select_decade(-1); }
+                    }
+
+                    for d in [2020, 2010, 2000, 1990, 1980, 1970, 1960, 1950, 1940, 1930, 1920, 1910, 1900, 1890, 1880, 1870] : MenuOptionRow {
+                        label: "\{d}s";
+                        selected: root.discover_decade == d;
+                        clicked => { root.select_decade(d); }
+                    }
+                }
+            }
+        }
+
+        // Menu 2: Genre (340px wide, 2-column grid matching discover-page.html)
+        if root.open_menu == 2 : Rectangle {
+            x: max(12px, min(root.menu_anchor_x, root.width - 352px));
+            y: 108px;
+            width: min(340px, root.width - 24px);
+            height: min(gen-menu-col.preferred-height, root.height - 124px);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #2A2A33;
+            background: #131318;
+            clip: true;
+
+            TouchArea {}
+
+            ScrollView {
+                width: parent.width;
+                height: parent.height;
+                viewport-width: self.visible-width;
+                viewport-height: gen-menu-col.preferred-height;
+
+                gen-menu-col := VerticalLayout {
+                    width: parent.width;
+                    padding: 6px;
+                    spacing: 4px;
+
+                    MenuOptionRow {
+                        label: "Any genre";
+                        selected: root.discover_genre_id == 0;
+                        clicked => { root.select_genre(0); }
+                    }
+
+                    Rectangle { height: 1px; background: #23232B; }
+
+                    for row in [
+                        { lid: 28, l: "Action", rid: 12, r: "Adventure" },
+                        { lid: 16, l: "Animation", rid: 35, r: "Comedy" },
+                        { lid: 80, l: "Crime", rid: 99, r: "Documentary" },
+                        { lid: 18, l: "Drama", rid: 10751, r: "Family" },
+                        { lid: 14, l: "Fantasy", rid: 36, r: "History" },
+                        { lid: 27, l: "Horror", rid: 10402, r: "Music" },
+                        { lid: 9648, l: "Mystery", rid: 10749, r: "Romance" },
+                        { lid: 878, l: "Science Fiction", rid: 53, r: "Thriller" },
+                        { lid: 10770, l: "TV Movie", rid: 10752, r: "War" },
+                    ] : HorizontalLayout {
+                        spacing: 2px;
+                        MenuOptionRow {
+                            horizontal-stretch: 1;
+                            label: row.l;
+                            selected: root.discover_genre_id == row.lid;
+                            clicked => { root.select_genre(row.lid); }
+                        }
+                        MenuOptionRow {
+                            horizontal-stretch: 1;
+                            label: row.r;
+                            selected: root.discover_genre_id == row.rid;
+                            clicked => { root.select_genre(row.rid); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 2px;
+                        MenuOptionRow {
+                            horizontal-stretch: 1;
+                            label: "Western";
+                            selected: root.discover_genre_id == 37;
+                            clicked => { root.select_genre(37); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+            }
+        }
+
+        // Menu 3: Sort (240px wide, right-aligned, grouped headings matching discover-page.html)
+        if root.open_menu == 3 : Rectangle {
+            x: max(12px, min(root.menu_anchor_x - 240px, root.width - 252px));
+            y: 108px;
+            width: 240px;
+            height: min(srt-menu-col.preferred-height, root.height - 124px);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #2A2A33;
+            background: #131318;
+            clip: true;
+
+            TouchArea {}
+
+            ScrollView {
+                width: parent.width;
+                height: parent.height;
+                viewport-width: self.visible-width;
+                viewport-height: srt-menu-col.preferred-height;
+
+                srt-menu-col := VerticalLayout {
+                    width: parent.width;
+                    padding: 6px;
+                    spacing: 2px;
+
+                    MenuOptionRow {
+                        label: "Film name";
+                        selected: root.discover_sort == "name";
+                        clicked => { root.select_sort("name"); }
+                    }
+
+                    Rectangle {
+                        height: 26px;
+                        Text {
+                            x: 10px;
+                            y: 8px;
+                            text: "RELEASE DATE";
+                            color: #8A8A96;
+                            font-size: 11px;
+                            font-weight: 600;
+                            letter-spacing: 0.7px;
+                            font-family: Theme.ui_font;
+                        }
+                    }
+                    MenuOptionRow { label: "Newest first"; indented: true; selected: root.discover_sort == "date-new"; clicked => { root.select_sort("date-new"); } }
+                    MenuOptionRow { label: "Earliest first"; indented: true; selected: root.discover_sort == "date-old"; clicked => { root.select_sort("date-old"); } }
+
+                    Rectangle {
+                        height: 26px;
+                        Text {
+                            x: 10px;
+                            y: 8px;
+                            text: "AVERAGE RATING";
+                            color: #8A8A96;
+                            font-size: 11px;
+                            font-weight: 600;
+                            letter-spacing: 0.7px;
+                            font-family: Theme.ui_font;
+                        }
+                    }
+                    MenuOptionRow { label: "Highest first"; indented: true; selected: root.discover_sort == "rate-high"; clicked => { root.select_sort("rate-high"); } }
+                    MenuOptionRow { label: "Lowest first"; indented: true; selected: root.discover_sort == "rate-low"; clicked => { root.select_sort("rate-low"); } }
+
+                    Rectangle {
+                        height: 26px;
+                        Text {
+                            x: 10px;
+                            y: 8px;
+                            text: "FILM LENGTH";
+                            color: #8A8A96;
+                            font-size: 11px;
+                            font-weight: 600;
+                            letter-spacing: 0.7px;
+                            font-family: Theme.ui_font;
+                        }
+                    }
+                    MenuOptionRow { label: "Shortest first"; indented: true; selected: root.discover_sort == "len-short"; clicked => { root.select_sort("len-short"); } }
+                    MenuOptionRow { label: "Longest first"; indented: true; selected: root.discover_sort == "len-long"; clicked => { root.select_sort("len-long"); } }
+
+                    Rectangle {
+                        height: 26px;
+                        Text {
+                            x: 10px;
+                            y: 8px;
+                            text: "POPULARITY";
+                            color: #8A8A96;
+                            font-size: 11px;
+                            font-weight: 600;
+                            letter-spacing: 0.7px;
+                            font-family: Theme.ui_font;
+                        }
+                    }
+                    MenuOptionRow { label: "All time"; indented: true; selected: root.discover_sort == "pop-all"; clicked => { root.select_sort("pop-all"); } }
+                    MenuOptionRow { label: "This week"; indented: true; selected: root.discover_sort == "pop-week"; clicked => { root.select_sort("pop-week"); } }
+                    MenuOptionRow { label: "This month"; indented: true; selected: root.discover_sort == "pop-month"; clicked => { root.select_sort("pop-month"); } }
+                    MenuOptionRow { label: "This year"; indented: true; selected: root.discover_sort == "pop-year"; clicked => { root.select_sort("pop-year"); } }
                 }
             }
         }

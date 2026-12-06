@@ -51,16 +51,24 @@ export component AppWindow inherits Window {
     callback watchlist_query_filter_changed();
     in-out property <int> discover_tab: 0;
     in-out property <string> discover_query: "";
+    in-out property <int> discover_decade: 2020; // 0 = Any decade, -1 = Upcoming, 1870..=2020 = Decade
+    in-out property <int> discover_year: 0;      // 0 = All in decade, or exact year
+    in-out property <int> discover_genre_id: 0;  // 0 = Any genre, or TMDB genre id
+    in-out property <string> discover_sort: "pop-month";
+    in-out property <int> discover_view_mode: 0; // 0 = Grid, 1 = List
+    in-out property <int> discover_total_results: 0;
+    in-out property <bool> discover_has_more: false;
+    in-out property <bool> discover_loading_more: false;
     in-out property <[DiscoverItem]> discover_whats_new_items;
-    in-out property <[DiscoverItem]> discover_trending_items;
-    in-out property <[DiscoverItem]> discover_coming_soon_items;
     in-out property <bool> discover_loading: false;
     in-out property <string> discover_error: "";
     in-out property <bool> discover_has_tmdb_key: true;
     in-out property <bool> discover_filter_menu_open: false;
     callback discover_refresh(bool);
-    callback discover_filter_changed(string);
+    callback discover_browse_changed();
+    callback discover_load_more();
     callback discover_query_changed();
+    callback discover_search_submitted();
     in-out property <string> tv_show_play_label: "Play";
     in-out property <int> tv_show_expanded_episode_idx: -1;
     callback discover_add_watchlist(int, bool, string, string);
@@ -115,6 +123,16 @@ export component AppWindow inherits Window {
     in-out property <int> file_count: 0;
     in-out property <string> total_label: "";
     in-out property <string> files_size_label: "";
+    in-out property <string> account_storage_label: "";
+    in-out property <float> account_storage_used_fraction: 0.0;
+    in-out property <float> account_storage_trash_fraction: 0.0;
+    in-out property <float> account_storage_fill_fraction: 0.0;
+    in-out property <string> account_storage_used_size: "";
+    in-out property <string> account_storage_used_pct: "";
+    in-out property <string> account_storage_trash_size: "";
+    in-out property <string> account_storage_trash_pct: "";
+    in-out property <string> account_storage_free_size: "";
+    in-out property <string> account_storage_free_pct: "";
     in-out property <bool> detail_open: false;
     in-out property <FileItem> detail_item;
     in-out property <[MetadataItem]> metadata_items;
@@ -507,7 +525,16 @@ export component AppWindow inherits Window {
         watchlist_enabled: root.watchlist_enabled;
         update_available: root.update_available;
         app_version: root.app_version;
-        storage_label: root.total_label;
+        storage_label: root.account_storage_label;
+        storage_used_fraction: root.account_storage_used_fraction;
+        storage_trash_fraction: root.account_storage_trash_fraction;
+        storage_fill_fraction: root.account_storage_fill_fraction;
+        storage_used_size: root.account_storage_used_size;
+        storage_used_pct: root.account_storage_used_pct;
+        storage_trash_size: root.account_storage_trash_size;
+        storage_trash_pct: root.account_storage_trash_pct;
+        storage_free_size: root.account_storage_free_size;
+        storage_free_pct: root.account_storage_free_pct;
 
         go_media => {
             root.view = 4;
@@ -729,15 +756,23 @@ export component AppWindow inherits Window {
         active_tab <=> root.discover_tab;
         watchlist_enabled: root.watchlist_enabled;
         whats_new_items: root.discover_whats_new_items;
-        trending_items: root.discover_trending_items;
-        coming_soon_items: root.discover_coming_soon_items;
         discover_query <=> root.discover_query;
+        discover_decade <=> root.discover_decade;
+        discover_year <=> root.discover_year;
+        discover_genre_id <=> root.discover_genre_id;
+        discover_sort <=> root.discover_sort;
+        discover_view_mode <=> root.discover_view_mode;
+        discover_total_results: root.discover_total_results;
+        discover_has_more: root.discover_has_more;
+        discover_loading_more: root.discover_loading_more;
         discover_loading: root.discover_loading;
         discover_error: root.discover_error;
         discover_has_tmdb_key: root.discover_has_tmdb_key;
         discover_refresh(force) => { root.discover_refresh(force); }
-        discover_filter_changed(bucket) => { root.discover_filter_changed(bucket); }
+        discover_browse_changed => { root.discover_browse_changed(); }
+        discover_load_more => { root.discover_load_more(); }
         discover_query_changed => { root.discover_query_changed(); }
+        discover_search_submitted => { root.discover_search_submitted(); }
         open_tmdb_settings => {
             root.view = 6;
             root.settings_section = 0;

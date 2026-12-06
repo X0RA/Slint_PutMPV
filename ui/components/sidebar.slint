@@ -93,7 +93,15 @@ export component Sidebar inherits Rectangle {
     in property <bool> update_available: false;
     in property <string> app_version: "";
     in property <string> storage_label: "";
-    in property <float> storage_fraction: 0.0;
+    in property <float> storage_used_fraction: 0.0;
+    in property <float> storage_trash_fraction: 0.0;
+    in property <float> storage_fill_fraction: 0.0;
+    in property <string> storage_used_size: "";
+    in property <string> storage_used_pct: "";
+    in property <string> storage_trash_size: "";
+    in property <string> storage_trash_pct: "";
+    in property <string> storage_free_size: "";
+    in property <string> storage_free_pct: "";
 
     callback go_media();
     callback go_discover();
@@ -314,41 +322,195 @@ export component Sidebar inherits Rectangle {
                 spacing: 6px;
                 alignment: end;
 
-                if (root.storage_label != "") : VerticalLayout {
-                    spacing: 6px;
-                    padding-left: 6px;
-                    padding-right: 6px;
-                    padding-bottom: 6px;
+                if (root.storage_label != "") : storage-card := Rectangle {
+                    property <int> hovered_part:
+                        used-touch.has-hover ? 1 :
+                        (trash-touch.has-hover ? 2 :
+                        (free-touch.has-hover ? 3 : 0));
+                    property <bool> is_full: root.storage_fill_fraction >= 0.95;
+                    property <bool> is_warn: !self.is_full && root.storage_fill_fraction >= 0.85;
+                    property <color> used_color: self.is_full ? #F87171 : (self.is_warn ? #FBBF24 : #A78BFA);
+                    property <color> trash_color: #6E6A85;
+                    property <color> free_color: #24242C;
+                    property <bool> has_used: root.storage_used_fraction > 0.0001;
+                    property <bool> has_trash: root.storage_trash_fraction > 0.0001;
+                    property <length> inset: 6px;
+                    property <length> bar_w: max(1px, self.width - self.inset * 2);
+                    property <length> used_w: self.has_used ? max(4px, self.bar_w * min(1.0, root.storage_used_fraction)) : 0px;
+                    property <length> trash_w: self.has_trash ? max(6px, self.bar_w * min(1.0, root.storage_trash_fraction)) : 0px;
+                    property <length> tip_cursor_x:
+                        self.hovered_part == 1 ? (self.inset + used-touch.mouse-x) :
+                        (self.hovered_part == 2 ? (self.inset + self.used_w + (self.has_used ? 2px : 0px) + trash-touch.mouse-x) :
+                        (self.inset + self.used_w + (self.has_used ? 2px : 0px) + self.trash_w + (self.has_trash ? 2px : 0px) + free-touch.mouse-x));
 
+                    height: 38px;
+                    background: transparent;
+
+                    // Header row: Storage + total/capacity
                     HorizontalLayout {
+                        x: storage-card.inset;
+                        y: 2px;
+                        width: storage-card.bar_w;
+                        height: 15px;
+                        spacing: 6px;
+
                         Text {
                             horizontal-stretch: 1;
                             text: "Storage";
                             color: Theme.text_dim;
-                            font-size: 11.5px;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
                             font-family: Theme.ui_font;
                         }
+
                         Text {
                             text: root.storage_label;
-                            color: Theme.text_mute;
+                            color: storage-card.is_full ? #F87171 : (storage-card.is_warn ? #FBBF24 : #8A8A96);
                             font-size: 11px;
+                            vertical-alignment: center;
                             font-family: Theme.mono_font;
                         }
                     }
 
-                    if (root.storage_fraction > 0.0) : Rectangle {
-                        height: 3px;
-                        border-radius: 1.5px;
-                        background: Theme.surface_higher;
+                    // Visual 6px segmented bar (used / trash / free) with 2px gaps
+                    bar-visual := Rectangle {
+                        x: storage-card.inset;
+                        y: 25px;
+                        width: storage-card.bar_w;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: transparent;
                         clip: true;
 
-                        Rectangle {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width * max(0.0, min(1.0, root.storage_fraction));
+                        HorizontalLayout {
+                            width: parent.width;
                             height: parent.height;
-                            border-radius: 1.5px;
-                            background: Theme.accent;
+                            spacing: 2px;
+
+                            if storage-card.has_used : Rectangle {
+                                width: min(parent.width, storage-card.used_w);
+                                height: parent.height;
+                                background: storage-card.used_color;
+                                opacity: storage-card.hovered_part == 0 || storage-card.hovered_part == 1 ? 1.0 : 0.35;
+                                animate opacity { duration: 150ms; }
+                            }
+
+                            if storage-card.has_trash : Rectangle {
+                                width: min(max(0px, parent.width - storage-card.used_w), storage-card.trash_w);
+                                height: parent.height;
+                                background: storage-card.trash_color;
+                                opacity: storage-card.hovered_part == 0 || storage-card.hovered_part == 2 ? 1.0 : 0.35;
+                                animate opacity { duration: 150ms; }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: parent.height;
+                                background: storage-card.free_color;
+                                opacity: storage-card.hovered_part == 0 || storage-card.hovered_part == 3 ? 1.0 : 0.35;
+                                animate opacity { duration: 150ms; }
+                            }
+                        }
+                    }
+
+                    // Generous 16px hover hit-strip centered over the 6px bar so each segment is effortless to hover
+                    HorizontalLayout {
+                        x: storage-card.inset;
+                        y: 20px;
+                        width: storage-card.bar_w;
+                        height: 16px;
+                        spacing: 2px;
+
+                        used-touch := TouchArea {
+                            enabled: storage-card.has_used;
+                            visible: storage-card.has_used;
+                            width: storage-card.has_used ? min(storage-card.bar_w, storage-card.used_w) : 0px;
+                            height: parent.height;
+                        }
+
+                        trash-touch := TouchArea {
+                            enabled: storage-card.has_trash;
+                            visible: storage-card.has_trash;
+                            width: storage-card.has_trash ? min(max(0px, storage-card.bar_w - storage-card.used_w), storage-card.trash_w) : 0px;
+                            height: parent.height;
+                            mouse-cursor: pointer;
+                            clicked => { root.go_trash(); }
+                        }
+
+                        free-touch := TouchArea {
+                            horizontal-stretch: 1;
+                            height: parent.height;
+                        }
+                    }
+
+                    // Floating hover tooltip (follows cursor horizontally, anchored cleanly above the storage row)
+                    if storage-card.hovered_part != 0 : tip-box := Rectangle {
+                        width: tip-col.preferred-width;
+                        height: tip-col.preferred-height;
+                        x: max(storage-card.inset, min(storage-card.tip_cursor_x - self.width / 2, storage-card.width - storage-card.inset - self.width));
+                        y: -self.height - 6px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: #33333D;
+                        background: #1A1A21;
+                        drop-shadow-blur: 16px;
+                        drop-shadow-offset-y: 6px;
+                        drop-shadow-color: #0000008c;
+
+                        tip-col := VerticalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 2px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 2px;
+                                        background: storage-card.hovered_part == 1
+                                            ? storage-card.used_color
+                                            : (storage-card.hovered_part == 2 ? storage-card.trash_color : storage-card.free_color);
+                                    }
+                                }
+
+                                Text {
+                                    text: storage-card.hovered_part == 1
+                                        ? "Used"
+                                        : (storage-card.hovered_part == 2 ? "In trash" : "Free");
+                                    color: #EDEDF2;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    font-family: Theme.ui_font;
+                                }
+
+                                Text {
+                                    text: storage-card.hovered_part == 1
+                                        ? root.storage_used_size
+                                        : (storage-card.hovered_part == 2 ? root.storage_trash_size : root.storage_free_size);
+                                    color: #EDEDF2;
+                                    font-size: 11px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                    font-family: Theme.mono_font;
+                                }
+                            }
+
+                            Text {
+                                text: storage-card.hovered_part == 1
+                                    ? root.storage_used_pct
+                                    : (storage-card.hovered_part == 2 ? root.storage_trash_pct : root.storage_free_pct);
+                                color: #9A9AA6;
+                                font-size: 10px;
+                                font-family: Theme.mono_font;
+                            }
                         }
                     }
                 }
