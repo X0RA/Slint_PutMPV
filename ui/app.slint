@@ -18,7 +18,7 @@ import { MoviePage, MoviePerson } from "./pages/movie.slint";
 import { TvShowPage } from "./pages/tvshow.slint";
 import { PlayerPage } from "./pages/player.slint";
 import { PlayerSettingsDefaults } from "./components/player/player-settings-panel.slint";
-import { FileItem, MetadataItem, PathSegment, LocalDataRow, PlayerPlaylistItem, PlayerTrack, TransferItem, MagnetItem, TvSeasonTab, TvEpisodeRow, TvCreatorChip, TvHeroBadge, TvDetailItem, DiscoverItem, SearchResultItem } from "./types.slint";
+import { FileItem, MetadataItem, PathSegment, LocalDataRow, PlayerPlaylistItem, PlayerTrack, TransferItem, MagnetItem, TvSeasonTab, TvEpisodeRow, TvCreatorChip, TvHeroBadge, TvDetailItem, DiscoverItem, DiscoverDetailItem, SearchResultItem } from "./types.slint";
 
 export component AppWindow inherits Window {
     title: "PutMPV";
@@ -33,6 +33,8 @@ export component AppWindow inherits Window {
     default-font-size: 13px;
 
     in-out property <string> app_version;
+    in-out property <bool> sidebar_collapsed: false;
+    private property <length> active_sidebar_width: root.sidebar_collapsed ? 64px : Theme.sidebar_width;
     in-out property <bool> watchlist_enabled: false;
     in-out property <[WatchlistItem]> watchlist_items;
     in-out property <[WatchlistItem]> watchlist_results;
@@ -43,14 +45,17 @@ export component AppWindow inherits Window {
     in-out property <bool> watchlist_searched;
     in-out property <bool> watchlist_add_open: false;
     in-out property <int> watchlist_filter: 0;
+    in-out property <int> watchlist_sort: 0; // 0=Recently added, 1=Title A-Z, 2=Year newest, 3=Highest rated
     in-out property <string> watchlist_query_filter: "";
     in-out property <int> watchlist_total_count: 0;
     in-out property <int> watchlist_movie_count: 0;
     in-out property <int> watchlist_tv_count: 0;
     callback watchlist_filter_changed(int);
+    callback watchlist_sort_changed(int);
     callback watchlist_query_filter_changed();
     in-out property <int> discover_tab: 0;
     in-out property <string> discover_query: "";
+    in-out property <bool> discover_is_tv: false;
     in-out property <int> discover_decade: 2020; // 0 = Any decade, -1 = Upcoming, 1870..=2020 = Decade
     in-out property <int> discover_year: 0;      // 0 = All in decade, or exact year
     in-out property <int> discover_genre_id: 0;  // 0 = Any genre, or TMDB genre id
@@ -60,6 +65,7 @@ export component AppWindow inherits Window {
     in-out property <bool> discover_has_more: false;
     in-out property <bool> discover_loading_more: false;
     in-out property <[DiscoverItem]> discover_whats_new_items;
+    in-out property <DiscoverDetailItem> discover_detail;
     in-out property <bool> discover_loading: false;
     in-out property <string> discover_error: "";
     in-out property <bool> discover_has_tmdb_key: true;
@@ -69,6 +75,9 @@ export component AppWindow inherits Window {
     callback discover_load_more();
     callback discover_query_changed();
     callback discover_search_submitted();
+    callback discover_open_detail(int, bool, string, string, string, string, string);
+    callback discover_close_detail();
+    callback discover_open_external(string, int, bool, string);
     in-out property <string> tv_show_play_label: "Play";
     in-out property <int> tv_show_expanded_episode_idx: -1;
     callback discover_add_watchlist(int, bool, string, string);
@@ -155,6 +164,12 @@ export component AppWindow inherits Window {
     in-out property <string> tmdb_status;
     in-out property <int> tmdb_status_tone: 0;
     in-out property <bool> tmdb_testing: false;
+    in-out property <string> mdblist_local_key;
+    in-out property <string> mdblist_putio_key;
+    in-out property <int> mdblist_source: 0;
+    in-out property <string> mdblist_status;
+    in-out property <int> mdblist_status_tone: 0;
+    in-out property <bool> mdblist_testing: false;
     in-out property <[string]> sync_profile_labels;
     in-out property <int> sync_existing_index: -1;
     in-out property <string> sync_new_name;
@@ -342,6 +357,12 @@ export component AppWindow inherits Window {
     callback tmdb_replace_putio();
     callback tmdb_delete_putio();
     callback tmdb_test_key();
+    callback mdblist_source_changed(source: int);
+    callback mdblist_save_local();
+    callback mdblist_delete_local();
+    callback mdblist_replace_putio();
+    callback mdblist_delete_putio();
+    callback mdblist_test_key();
     callback sync_profile_selected(index: int);
     callback sync_refresh_profiles();
     callback sync_use_existing();
@@ -512,67 +533,6 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Logged-in desktop app views use the persistent left sidebar (no top nav).
-    if (root.view >= 3 && root.view != 7) : sidebar := Sidebar {
-        x: 0px;
-        y: 0px;
-        width: Theme.sidebar_width;
-        height: parent.height;
-        active_view: root.view;
-        trash_open: root.files_trash_open;
-        trash_count: root.files_trash_count;
-        watchlist_count: root.watchlist_items.length;
-        watchlist_enabled: root.watchlist_enabled;
-        update_available: root.update_available;
-        app_version: root.app_version;
-        storage_label: root.account_storage_label;
-        storage_used_fraction: root.account_storage_used_fraction;
-        storage_trash_fraction: root.account_storage_trash_fraction;
-        storage_fill_fraction: root.account_storage_fill_fraction;
-        storage_used_size: root.account_storage_used_size;
-        storage_used_pct: root.account_storage_used_pct;
-        storage_trash_size: root.account_storage_trash_size;
-        storage_trash_pct: root.account_storage_trash_pct;
-        storage_free_size: root.account_storage_free_size;
-        storage_free_pct: root.account_storage_free_pct;
-
-        go_media => {
-            root.view = 4;
-            root.media_collection_kind = 0;
-            root.media_filter_index = 0;
-            root.media_refresh();
-        }
-        go_discover => {
-            root.discover_tab = 0;
-            root.view = 9;
-            root.discover_refresh(false);
-            if (root.watchlist_enabled) { root.watchlist_refresh(); }
-        }
-        open_global_search => {
-            root.global_search_open = true;
-            root.global_search_opened();
-        }
-        go_files => {
-            root.view = 3;
-            if (root.files_trash_open) { root.files_trash_toggled(); }
-        }
-        go_transfers => {
-            root.view = 5;
-            root.transfers_refresh();
-        }
-        go_trash => {
-            root.view = 3;
-            if (!root.files_trash_open) { root.files_trash_toggled(); }
-        }
-        go_settings => {
-            root.view = 6;
-            root.settings_refresh();
-            if (root.settings_section == 1) { root.sync_refresh_profiles(); }
-            if (root.settings_section == 3) { root.metadata_criteria_changed(); }
-        }
-        logout => { root.logout(); }
-    }
-
     if (root.view == 0) : loading := LoadingPage {
         x: 0px;
         y: Theme.title_bar_height;
@@ -607,9 +567,9 @@ export component AppWindow inherits Window {
     }
 
     if (root.view == 3) : files := FilesPage {
-        x: Theme.sidebar_width;
+        x: root.active_sidebar_width;
         y: 0px;
-        width: parent.width - Theme.sidebar_width;
+        width: parent.width - root.active_sidebar_width;
         height: parent.height;
         items: root.visible_items;
         path_segments: root.path_segments;
@@ -650,9 +610,9 @@ export component AppWindow inherits Window {
     }
 
     if (root.view == 4) : media := MediaPage {
-        x: Theme.sidebar_width;
+        x: root.active_sidebar_width;
         y: 0px;
-        width: parent.width - Theme.sidebar_width;
+        width: parent.width - root.active_sidebar_width;
         height: parent.height;
         busy: root.metadata_busy;
         collection_kind <=> root.media_collection_kind;
@@ -694,9 +654,9 @@ export component AppWindow inherits Window {
     }
 
     if (root.view == 10) : movie := MoviePage {
-        x: Theme.sidebar_width;
+        x: root.active_sidebar_width;
         y: 0px;
-        width: parent.width - Theme.sidebar_width;
+        width: parent.width - root.active_sidebar_width;
         height: parent.height;
         item: root.movie_item;
         tagline: root.movie_tagline;
@@ -717,9 +677,9 @@ export component AppWindow inherits Window {
     }
 
     if (root.view == 5) : transfers := TransfersPage {
-        x: Theme.sidebar_width;
+        x: root.active_sidebar_width;
         y: 0px;
-        width: parent.width - Theme.sidebar_width;
+        width: parent.width - root.active_sidebar_width;
         height: parent.height;
         add_open <=> root.transfers_add_open;
         magnet <=> root.transfers_magnet;
@@ -749,14 +709,16 @@ export component AppWindow inherits Window {
     }
 
     if (root.view == 9 || root.view == 11) : discover := DiscoverPage {
-        x: Theme.sidebar_width;
+        x: root.active_sidebar_width;
         y: 0px;
-        width: parent.width - Theme.sidebar_width;
+        width: parent.width - root.active_sidebar_width;
         height: parent.height;
         active_tab <=> root.discover_tab;
         watchlist_enabled: root.watchlist_enabled;
         whats_new_items: root.discover_whats_new_items;
+        detail: root.discover_detail;
         discover_query <=> root.discover_query;
+        discover_is_tv <=> root.discover_is_tv;
         discover_decade <=> root.discover_decade;
         discover_year <=> root.discover_year;
         discover_genre_id <=> root.discover_genre_id;
@@ -773,6 +735,13 @@ export component AppWindow inherits Window {
         discover_load_more => { root.discover_load_more(); }
         discover_query_changed => { root.discover_query_changed(); }
         discover_search_submitted => { root.discover_search_submitted(); }
+        open_detail(tmdb_id, is_tv, title, year, rating, genres, overview) => {
+            root.discover_open_detail(tmdb_id, is_tv, title, year, rating, genres, overview);
+        }
+        close_detail => { root.discover_close_detail(); }
+        open_external(kind, tmdb_id, is_tv, imdb_id) => {
+            root.discover_open_external(kind, tmdb_id, is_tv, imdb_id);
+        }
         open_tmdb_settings => {
             root.view = 6;
             root.settings_section = 0;
@@ -782,6 +751,8 @@ export component AppWindow inherits Window {
         watchlist_query_filter <=> root.watchlist_query_filter;
         watchlist_query_filter_changed => { root.watchlist_query_filter_changed(); }
         watchlist_filter <=> root.watchlist_filter;
+        watchlist_sort <=> root.watchlist_sort;
+        watchlist_sort_changed(s) => { root.watchlist_sort_changed(s); }
         watchlist_total_count: root.watchlist_total_count;
         watchlist_movie_count: root.watchlist_movie_count;
         watchlist_tv_count: root.watchlist_tv_count;
@@ -834,9 +805,9 @@ export component AppWindow inherits Window {
     }
 
     if (root.view == 8) : tvshow := TvShowPage {
-        x: Theme.sidebar_width;
+        x: root.active_sidebar_width;
         y: 0px;
-        width: parent.width - Theme.sidebar_width;
+        width: parent.width - root.active_sidebar_width;
         height: parent.height;
         title: root.tv_show_title;
         tagline: root.tv_show_tagline;
@@ -948,9 +919,9 @@ export component AppWindow inherits Window {
         mpv_config_status <=> root.mpv_config_status;
         mpv_config_save => { root.mpv_config_save(); }
 
-        x: Theme.sidebar_width;
+        x: root.active_sidebar_width;
         y: 0px;
-        width: parent.width - Theme.sidebar_width;
+        width: parent.width - root.active_sidebar_width;
         height: parent.height;
         app_version: root.app_version;
         watchlist_enabled: root.watchlist_enabled;
@@ -964,6 +935,12 @@ export component AppWindow inherits Window {
         tmdb_status <=> root.tmdb_status;
         tmdb_status_tone: root.tmdb_status_tone;
         tmdb_testing: root.tmdb_testing;
+        mdblist_local_key <=> root.mdblist_local_key;
+        mdblist_putio_key <=> root.mdblist_putio_key;
+        mdblist_source <=> root.mdblist_source;
+        mdblist_status <=> root.mdblist_status;
+        mdblist_status_tone: root.mdblist_status_tone;
+        mdblist_testing: root.mdblist_testing;
         sync_profile_labels <=> root.sync_profile_labels;
         sync_existing_index <=> root.sync_existing_index;
         sync_new_name <=> root.sync_new_name;
@@ -1001,6 +978,12 @@ export component AppWindow inherits Window {
         tmdb_replace_putio => { root.tmdb_replace_putio(); }
         tmdb_delete_putio => { root.tmdb_delete_putio(); }
         tmdb_test_key => { root.tmdb_test_key(); }
+        mdblist_source_changed(source) => { root.mdblist_source_changed(source); }
+        mdblist_save_local => { root.mdblist_save_local(); }
+        mdblist_delete_local => { root.mdblist_delete_local(); }
+        mdblist_replace_putio => { root.mdblist_replace_putio(); }
+        mdblist_delete_putio => { root.mdblist_delete_putio(); }
+        mdblist_test_key => { root.mdblist_test_key(); }
         sync_profile_selected(index) => { root.sync_profile_selected(index); }
         sync_refresh_profiles => { root.sync_refresh_profiles(); }
         sync_use_existing => { root.sync_use_existing(); }
@@ -1020,6 +1003,68 @@ export component AppWindow inherits Window {
         updates_check => { root.updates_check(); }
         updates_install => { root.updates_install(); }
         updates_copy_command(cmd) => { root.updates_copy_command(cmd); }
+    }
+
+    // Logged-in desktop app views use the persistent left sidebar (rendered above pages so hover tooltips float cleanly, below full-window modals).
+    if (root.view >= 3 && root.view != 7) : sidebar := Sidebar {
+        x: 0px;
+        y: 0px;
+        width: root.active_sidebar_width;
+        height: parent.height;
+        collapsed <=> root.sidebar_collapsed;
+        active_view: root.view;
+        trash_open: root.files_trash_open;
+        trash_count: root.files_trash_count;
+        watchlist_count: root.watchlist_items.length;
+        watchlist_enabled: root.watchlist_enabled;
+        update_available: root.update_available;
+        app_version: root.app_version;
+        storage_label: root.account_storage_label;
+        storage_used_fraction: root.account_storage_used_fraction;
+        storage_trash_fraction: root.account_storage_trash_fraction;
+        storage_fill_fraction: root.account_storage_fill_fraction;
+        storage_used_size: root.account_storage_used_size;
+        storage_used_pct: root.account_storage_used_pct;
+        storage_trash_size: root.account_storage_trash_size;
+        storage_trash_pct: root.account_storage_trash_pct;
+        storage_free_size: root.account_storage_free_size;
+        storage_free_pct: root.account_storage_free_pct;
+
+        go_media => {
+            root.view = 4;
+            root.media_collection_kind = 0;
+            root.media_filter_index = 0;
+            root.media_refresh();
+        }
+        go_discover => {
+            root.discover_tab = 0;
+            root.view = 9;
+            root.discover_refresh(false);
+            if (root.watchlist_enabled) { root.watchlist_refresh(); }
+        }
+        open_global_search => {
+            root.global_search_open = true;
+            root.global_search_opened();
+        }
+        go_files => {
+            root.view = 3;
+            if (root.files_trash_open) { root.files_trash_toggled(); }
+        }
+        go_transfers => {
+            root.view = 5;
+            root.transfers_refresh();
+        }
+        go_trash => {
+            root.view = 3;
+            if (!root.files_trash_open) { root.files_trash_toggled(); }
+        }
+        go_settings => {
+            root.view = 6;
+            root.settings_refresh();
+            if (root.settings_section == 1) { root.sync_refresh_profiles(); }
+            if (root.settings_section == 3) { root.metadata_criteria_changed(); }
+        }
+        logout => { root.logout(); }
     }
 
     // Full-window modal overlays (cover sidebar + content, centered in window)

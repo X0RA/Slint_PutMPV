@@ -84,7 +84,103 @@ component SidebarNavItem inherits Rectangle {
     }
 }
 
+component SidebarRailItem inherits Rectangle {
+    in property <string> icon_name;
+    in property <string> tooltip: "";
+    in property <bool> active: false;
+    in property <string> badge: "";
+    in property <bool> dot_warning: false;
+    in property <bool> bordered: false;
+    in property <length> icon_sz: 17px;
+    callback clicked();
+
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    border-width: root.bordered ? 1px : 0px;
+    border-color: touch.has-hover ? Theme.border_hi : Theme.border;
+    background: root.active
+        ? Theme.accent_soft
+        : (root.bordered
+            ? (touch.has-hover ? Theme.surface_hi : Theme.surface)
+            : (touch.has-hover ? #15141c : transparent));
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        name: root.icon_name;
+        icon_size: root.icon_sz;
+        tint: root.active ? Theme.accent : (touch.has-hover ? Theme.text : Theme.text_mute);
+    }
+
+    if (root.dot_warning) : Rectangle {
+        x: parent.width - 13px;
+        y: 6px;
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        background: Theme.warning;
+    }
+
+    if (root.badge != "") : Rectangle {
+        x: parent.width - self.width - 1px;
+        y: 2px;
+        min-width: 17px;
+        width: max(17px, badge-txt.preferred-width + 8px);
+        height: 17px;
+        border-radius: 8.5px;
+        background: #8b5cf6;
+
+        badge-txt := Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.badge;
+            color: #ffffff;
+            font-size: 9.5px;
+            font-weight: 700;
+            font-family: Theme.mono_font;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    if (touch.has-hover && root.tooltip != "") : Rectangle {
+        x: parent.width + 14px;
+        y: (parent.height - self.height) / 2;
+        width: rail-tip-row.preferred-width;
+        height: 26px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: #33333D;
+        background: #1A1A21;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #0000008c;
+
+        rail-tip-row := HorizontalLayout {
+            padding-left: 9px;
+            padding-right: 9px;
+            alignment: center;
+
+            Text {
+                text: root.tooltip;
+                color: #EDEDF2;
+                font-size: 11.5px;
+                font-weight: 500;
+                font-family: Theme.ui_font;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
 export component Sidebar inherits Rectangle {
+    in-out property <bool> collapsed: false;
     in property <int> active_view: 3;
     in property <bool> trash_open: false;
     in property <int> trash_count: 0;
@@ -112,7 +208,7 @@ export component Sidebar inherits Rectangle {
     callback go_settings();
     callback logout();
 
-    width: Theme.sidebar_width;
+    width: root.collapsed ? 64px : Theme.sidebar_width;
     background: Theme.side;
 
     // Right border divider
@@ -124,38 +220,41 @@ export component Sidebar inherits Rectangle {
         background: Theme.border;
     }
 
-    VerticalLayout {
+    // ── Expanded Sidebar ──────────────────────────────────────────────────────
+    if (!root.collapsed) : VerticalLayout {
         x: 0px;
         y: 0px;
         width: parent.width - 1px;
         height: parent.height;
         padding: 14px;
-        padding-top: 16px;
+        padding-top: 14px;
         padding-bottom: 14px;
         spacing: 16px;
 
-        // Brand header
+        // Brand header with collapse button
         HorizontalLayout {
             vertical-stretch: 0;
-            padding-left: 6px;
-            padding-right: 6px;
-            spacing: 10px;
-            height: 28px;
+            padding-left: 0px;
+            padding-right: 0px;
+            spacing: 6px;
+            height: 32px;
             alignment: start;
 
-            Rectangle {
-                width: 26px;
-                height: 26px;
-                Icon {
-                    x: 0px;
-                    y: 0px;
-                    name: "putmpv";
-                    icon_size: 26px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 30px;
+                    height: 30px;
+                    Icon {
+                        x: 0px;
+                        y: 0px;
+                        name: "putmpv";
+                        icon_size: 30px;
+                    }
                 }
             }
 
             Text {
-                horizontal-stretch: 1;
                 text: "PutMPV";
                 color: Theme.text;
                 font-size: 15px;
@@ -165,11 +264,38 @@ export component Sidebar inherits Rectangle {
             }
 
             if (root.app_version != "") : Text {
+                horizontal-stretch: 1;
                 text: root.app_version;
                 color: Theme.text_faint;
-                font-size: 10.5px;
+                font-size: 10px;
                 font-family: Theme.mono_font;
                 vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if (root.app_version == "") : Rectangle { horizontal-stretch: 1; }
+
+            VerticalLayout {
+                alignment: center;
+                collapse-btn := Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 7px;
+                    background: collapse-touch.has-hover ? #15141c : transparent;
+
+                    Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: "panel-left-close";
+                        icon_size: 15px;
+                        tint: collapse-touch.has-hover ? Theme.text : Theme.text_mute;
+                    }
+
+                    collapse-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.collapsed = true; }
+                    }
+                }
             }
         }
 
@@ -265,7 +391,6 @@ export component Sidebar inherits Rectangle {
                 label: "Discover";
                 icon_name: "compass";
                 active: root.active_view == 9 || root.active_view == 11;
-                badge: root.watchlist_enabled && root.watchlist_count > 0 ? "\{root.watchlist_count}" : "";
                 clicked => { root.go_discover(); }
             }
         }
@@ -531,6 +656,407 @@ export component Sidebar inherits Rectangle {
                 SidebarNavItem {
                     label: "Log out";
                     icon_name: "logout";
+                    clicked => { root.logout(); }
+                }
+            }
+        }
+    }
+
+    // ── Collapsed Icon Rail (64px) ────────────────────────────────────────────
+    if (root.collapsed) : VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width - 1px;
+        height: parent.height;
+        padding-top: 14px;
+        padding-bottom: 12px;
+        spacing: 8px;
+
+        // Centered brand logo
+        HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+            height: 32px;
+
+            Rectangle {
+                width: 30px;
+                height: 30px;
+                Icon {
+                    x: 0px;
+                    y: 0px;
+                    name: "putmpv";
+                    icon_size: 30px;
+                }
+            }
+        }
+
+        // Expand sidebar toggle button
+        HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+
+            SidebarRailItem {
+                icon_name: "panel-left-open";
+                icon_sz: 16px;
+                tooltip: "Expand sidebar";
+                clicked => { root.collapsed = false; }
+            }
+        }
+
+        // Search icon button (bordered square)
+        HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+
+            SidebarRailItem {
+                icon_name: "search";
+                icon_sz: 16px;
+                bordered: true;
+                tooltip: "Search (⌘K)";
+                clicked => { root.open_global_search(); }
+            }
+        }
+
+        // WATCH icons
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 6px;
+
+            HorizontalLayout {
+                alignment: center;
+                SidebarRailItem {
+                    icon_name: "media";
+                    tooltip: "Media";
+                    active: root.active_view == 4 || root.active_view == 8 || root.active_view == 10;
+                    clicked => { root.go_media(); }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                SidebarRailItem {
+                    icon_name: "compass";
+                    tooltip: "Discover";
+                    active: root.active_view == 9 || root.active_view == 11;
+                    clicked => { root.go_discover(); }
+                }
+            }
+        }
+
+        // Subtle centered section divider
+        HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+            padding-top: 2px;
+            padding-bottom: 2px;
+
+            Rectangle {
+                width: 20px;
+                height: 1px;
+                background: Theme.border_hi;
+            }
+        }
+
+        // LIBRARY icons
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 6px;
+
+            HorizontalLayout {
+                alignment: center;
+                SidebarRailItem {
+                    icon_name: "folder";
+                    tooltip: "Files";
+                    active: root.active_view == 3 && !root.trash_open;
+                    clicked => { root.go_files(); }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                SidebarRailItem {
+                    icon_name: "download";
+                    tooltip: "Transfers";
+                    active: root.active_view == 5;
+                    clicked => { root.go_transfers(); }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                SidebarRailItem {
+                    icon_name: "trash";
+                    tooltip: "Trash";
+                    active: root.active_view == 3 && root.trash_open;
+                    badge: root.trash_count > 0 ? "\{root.trash_count}" : "";
+                    clicked => { root.go_trash(); }
+                }
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        // Circular Storage Donut Ring (with hover breakdown tooltip)
+        if (root.storage_label != "") : HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+            padding-bottom: 4px;
+
+            ring-box := Rectangle {
+                property <bool> is_full: root.storage_fill_fraction >= 0.95;
+                property <bool> is_warn: !self.is_full && root.storage_fill_fraction >= 0.85;
+                property <color> used_color: self.is_full ? #F87171 : (self.is_warn ? #FBBF24 : #A78BFA);
+                property <color> trash_color: #6E6A85;
+                property <color> free_color: #24242C;
+                property <bool> has_used: root.storage_used_fraction > 0.001;
+                property <bool> has_trash: root.storage_trash_fraction > 0.001;
+                property <float> fill_f: max(0.001, min(0.999, root.storage_fill_fraction));
+                property <float> used_f: max(0.001, min(0.999, root.storage_used_fraction));
+                property <int> pct_display: round(min(1.0, max(0.0, root.storage_fill_fraction)) * 100);
+
+                width: 40px;
+                height: 40px;
+                background: transparent;
+
+                // Full background track ring
+                Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 40;
+                    viewbox-height: 40;
+                    fill: transparent;
+                    stroke: ring-box.free_color;
+                    stroke-width: 3.5px;
+                    commands: "M 20 4 A 16 16 0 1 1 19.99 4";
+                }
+
+                // Total (used + trash) underlying arc so trash appears right after used
+                if (ring-box.has_trash) : Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 40;
+                    viewbox-height: 40;
+                    fill: transparent;
+                    stroke: ring-box.trash_color;
+                    stroke-width: 3.5px;
+                    stroke-line-cap: round;
+
+                    MoveTo { x: 20; y: 4; }
+                    ArcTo {
+                        radius-x: 16;
+                        radius-y: 16;
+                        x: 20 + 16 * sin(360deg * ring-box.fill_f);
+                        y: 20 - 16 * cos(360deg * ring-box.fill_f);
+                        large-arc: ring-box.fill_f > 0.5;
+                        sweep: true;
+                    }
+                }
+
+                // Used storage arc
+                if (ring-box.has_used) : Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 40;
+                    viewbox-height: 40;
+                    fill: transparent;
+                    stroke: ring-box.used_color;
+                    stroke-width: 3.5px;
+                    stroke-line-cap: round;
+
+                    MoveTo { x: 20; y: 4; }
+                    ArcTo {
+                        radius-x: 16;
+                        radius-y: 16;
+                        x: 20 + 16 * sin(360deg * ring-box.used_f);
+                        y: 20 - 16 * cos(360deg * ring-box.used_f);
+                        large-arc: ring-box.used_f > 0.5;
+                        sweep: true;
+                    }
+                }
+
+                // Center percentage label
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "\{ring-box.pct_display}%";
+                    color: ring-box.is_full ? #F87171 : (ring-box.is_warn ? #FBBF24 : #EDEDF2);
+                    font-size: 10px;
+                    font-weight: 600;
+                    font-family: Theme.mono_font;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                ring-touch := TouchArea {}
+
+                // Detailed storage breakdown tooltip on hover
+                if (ring-touch.has-hover) : Rectangle {
+                    x: parent.width + 14px;
+                    y: parent.height - self.height;
+                    width: max(188px, ring-tip-col.preferred-width);
+                    height: ring-tip-col.preferred-height;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: #33333D;
+                    background: #1A1A21;
+                    drop-shadow-blur: 18px;
+                    drop-shadow-offset-y: 6px;
+                    drop-shadow-color: #00000099;
+
+                    ring-tip-col := VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Storage";
+                                color: #EDEDF2;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                font-family: Theme.ui_font;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.storage_label;
+                                color: ring-box.is_full ? #F87171 : (ring-box.is_warn ? #FBBF24 : #8A8A96);
+                                font-size: 10.5px;
+                                font-family: Theme.mono_font;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: #2A2A35;
+                        }
+
+                        // Used row
+                        HorizontalLayout {
+                            spacing: 7px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 2px;
+                                    background: ring-box.used_color;
+                                }
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Used";
+                                color: #B4B4C2;
+                                font-size: 11px;
+                                font-family: Theme.ui_font;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.storage_used_size;
+                                color: #EDEDF2;
+                                font-size: 11px;
+                                font-weight: 500;
+                                font-family: Theme.mono_font;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // In trash row
+                        if (ring-box.has_trash) : HorizontalLayout {
+                            spacing: 7px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 2px;
+                                    background: ring-box.trash_color;
+                                }
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "In trash";
+                                color: #B4B4C2;
+                                font-size: 11px;
+                                font-family: Theme.ui_font;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.storage_trash_size;
+                                color: #EDEDF2;
+                                font-size: 11px;
+                                font-weight: 500;
+                                font-family: Theme.mono_font;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Free row
+                        HorizontalLayout {
+                            spacing: 7px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 2px;
+                                    background: ring-box.free_color;
+                                    border-width: 1px;
+                                    border-color: #3E3E4C;
+                                }
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Free";
+                                color: #B4B4C2;
+                                font-size: 11px;
+                                font-family: Theme.ui_font;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.storage_free_size;
+                                color: #EDEDF2;
+                                font-size: 11px;
+                                font-weight: 500;
+                                font-family: Theme.mono_font;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Full-width footer divider
+        Rectangle {
+            vertical-stretch: 0;
+            height: 1px;
+            background: Theme.border;
+        }
+
+        // Settings + Log out icons
+        VerticalLayout {
+            vertical-stretch: 0;
+            padding-top: 2px;
+            spacing: 4px;
+
+            HorizontalLayout {
+                alignment: center;
+                SidebarRailItem {
+                    icon_name: "settings";
+                    tooltip: "Settings";
+                    active: root.active_view == 6;
+                    dot_warning: root.update_available;
+                    clicked => { root.go_settings(); }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                SidebarRailItem {
+                    icon_name: "logout";
+                    tooltip: "Log out";
                     clicked => { root.logout(); }
                 }
             }

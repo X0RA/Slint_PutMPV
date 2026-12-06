@@ -65,6 +65,7 @@ pub(crate) struct Services {
     pub imdb_store: Arc<ImdbStore>,
     pub metadata_api: Arc<meta_api::MetadataAPI>,
     pub tmdb_api: Arc<meta_api::TMDBAPI>,
+    pub mdblist_api: Arc<meta_api::MDBListAPI>,
     pub tvmaze_api: Arc<meta_api::TVMazeAPI>,
     pub file_state: Arc<std::sync::RwLock<FileStateStore>>,
     pub watch_sync: Arc<crate::sync::watch_session::WatchSyncService>,
@@ -235,7 +236,7 @@ pub(crate) fn install(app: &AppWindow, ctx: &UiCtx) {
     );
 
     watchlist::install(app, &ctx.services);
-    discover::install(app, &ctx.services);
+    discover::install(app, &ctx.services, &ctx.state);
     auth::install(app, &ctx.services, &ctx.state, &ctx.services.rt);
     transfers::install(app, &ctx.services, &ctx.state, &ctx.services.rt);
     magnets::install(app, &ctx.services, &ctx.state, &ctx.services.rt);

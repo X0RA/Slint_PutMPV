@@ -5,6 +5,7 @@ use super::client::{ApiError, PutioClient};
 
 const CONFIG_BASE: &str = "https://api.put.io/v2/config";
 pub const TMDB_KEY: &str = "tmdb_api_key";
+pub const MDBLIST_KEY: &str = "mdblist_api_key";
 
 #[derive(Debug, Deserialize)]
 struct ConfigResponse {

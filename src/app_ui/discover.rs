@@ -1,28 +1,39 @@
-//! Discover ("What's New") bridge: queries TMDB `/discover/movie`, `/trending/movie/week`,
-//! and `/search/movie` with decade, year, genre, sort, and pagination support, caches
-//! poster artwork, and binds `DiscoverItem` models to `AppWindow`.
+//! Discover ("What's New") bridge: queries TMDB `/discover/{movie|tv}`,
+//! `/trending/{movie|tv}/week`, and `/search/{movie|tv}` with media type, decade,
+//! year, genre, sort, and pagination support, caches poster/backdrop artwork,
+//! and powers the Discover Details modal with live TMDB + IMDb info.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
-use slint::{Color, ComponentHandle, ModelRc, VecModel};
+use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::metadata::tmdb::{DiscoverBrowseQuery, DiscoverChartEntry, TMDBAPI};
+use crate::metadata::tmdb::{
+    DiscoverBrowseQuery, DiscoverChartEntry, MovieDetails, TVSeasonDetails, TVSeriesDetails,
+    TMDBAPI,
+};
+use crate::putio::types::{DirectoryNode, UnifiedDirectoryTree};
 use crate::putio::watchlist::MediaKind;
-use crate::storage::matched_store::MatchedStore;
-use crate::storage::tmdb_store::TMDBStore;
+use crate::storage::imdb_store::ImdbStore;
+use crate::storage::matched_store::{MatchedData, MatchedStore};
+use crate::storage::tmdb_store::{TMDBCache, TMDBStore};
 use crate::sync::watchlist_sync::WatchlistSyncService;
-use crate::{AppWindow, DiscoverItem};
+use crate::{AppWindow, DiscoverDetailItem, DiscoverItem};
 
-use super::media::{download_posters, load_cached_poster};
-use super::Services;
+use super::media::{
+    download_backdrop_hd, download_posters, load_cached_backdrop, load_cached_poster,
+};
+use super::ratings::compact_votes;
+use super::{Services, UiState};
 
 #[derive(Clone)]
 struct DiscoverHandles {
     tmdb_api: Arc<TMDBAPI>,
+    tree: Arc<RwLock<UnifiedDirectoryTree>>,
     matched_store: Arc<MatchedStore>,
     tmdb_store: Arc<TMDBStore>,
+    imdb_store: Arc<ImdbStore>,
     watchlist_sync: Arc<WatchlistSyncService>,
     rt: Arc<tokio::runtime::Runtime>,
 }
@@ -83,16 +94,53 @@ pub(crate) fn tmdb_genre_names(ids: &[i32]) -> String {
 }
 
 fn format_vote_count(count: i32) -> String {
-    if count >= 1_000_000 {
-        format!("{:.1}M", f64::from(count) / 1_000_000.0)
-    } else if count >= 10_000 {
-        format!("{}K", count / 1_000)
-    } else if count >= 1_000 {
-        format!("{:.1}K", f64::from(count) / 1_000.0)
-    } else if count > 0 {
-        count.to_string()
+    if count > 0 {
+        compact_votes(count as u64)
     } else {
         String::new()
+    }
+}
+
+fn format_runtime_mins(mins: i32) -> String {
+    if mins <= 0 {
+        return String::new();
+    }
+    let h = mins / 60;
+    let m = mins % 60;
+    if h > 0 && m > 0 {
+        format!("{h}h {m}m")
+    } else if h > 0 {
+        format!("{h}h")
+    } else {
+        format!("{m}m")
+    }
+}
+
+fn format_short_date(raw: &str) -> String {
+    let mut parts = raw.split('-');
+    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
+        return raw.to_string();
+    };
+    let month = match m {
+        "01" => "Jan",
+        "02" => "Feb",
+        "03" => "Mar",
+        "04" => "Apr",
+        "05" => "May",
+        "06" => "Jun",
+        "07" => "Jul",
+        "08" => "Aug",
+        "09" => "Sep",
+        "10" => "Oct",
+        "11" => "Nov",
+        "12" => "Dec",
+        _ => return raw.to_string(),
+    };
+    let day = d.trim_start_matches('0');
+    if day.is_empty() {
+        format!("{month} {y}")
+    } else {
+        format!("{month} {day}, {y}")
     }
 }
 
@@ -129,24 +177,107 @@ fn current_year_utc() -> i32 {
     (y + if m <= 2 { 1 } else { 0 }) as i32
 }
 
-fn library_tmdb_ids(handles: &DiscoverHandles) -> (HashSet<i32>, HashSet<i32>) {
+fn collect_tree_file_ids(node: &DirectoryNode, ids: &mut HashSet<String>) {
+    for file in &node.files {
+        ids.insert(file.id.to_string());
+    }
+    for child in &node.children {
+        collect_tree_file_ids(child, ids);
+    }
+}
+
+fn library_tmdb_ids_from_snapshots(
+    existing_file_ids: &HashSet<String>,
+    matched: &MatchedData,
+    cache: &TMDBCache,
+) -> (HashSet<i32>, HashSet<i32>) {
     let mut movies = HashSet::new();
     let mut tv = HashSet::new();
-    if let Ok(matched) = handles.matched_store.get_matched_snapshot() {
-        for &movie_id in matched.movies.values() {
-            movies.insert(movie_id);
+
+    for (file_id, &movie_id) in &matched.movies {
+        if movie_id <= 0 || !existing_file_ids.contains(file_id) {
+            continue;
         }
-        if !matched.tv.is_empty() {
-            if let Ok(cache) = handles.tmdb_store.get_cache_snapshot() {
-                for series_key in cache.tv.keys() {
-                    if let Ok(series_id) = series_key.parse::<i32>() {
-                        tv.insert(series_id);
-                    }
-                }
+        let Some(sub) = cache.movies.get(&movie_id.to_string()) else {
+            continue;
+        };
+        let preferred = sub.get("details_en-US").or_else(|| {
+            sub.keys()
+                .find(|k| k.starts_with("details_"))
+                .and_then(|k| sub.get(k))
+        });
+        if let Some(entry) = preferred {
+            if serde_json::from_value::<MovieDetails>(entry.data.clone()).is_ok() {
+                movies.insert(movie_id);
             }
         }
     }
+
+    let live_tv_episode_ids: HashSet<i32> = matched
+        .tv
+        .iter()
+        .filter(|(file_id, &ep_id)| {
+            ep_id > 0
+                && existing_file_ids.contains(file_id.as_str())
+                && matched.tv_source.get(file_id.as_str()).map(|s| s.as_str()) != Some("tvmaze")
+        })
+        .map(|(_, &ep_id)| ep_id)
+        .collect();
+
+    if !live_tv_episode_ids.is_empty() {
+        for (series_key, sub) in &cache.tv {
+            let Ok(series_id) = series_key.parse::<i32>() else {
+                continue;
+            };
+            if series_id <= 0 {
+                continue;
+            }
+            let preferred = sub.get("details_en-US").or_else(|| {
+                sub.keys()
+                    .find(|k| k.starts_with("details_"))
+                    .and_then(|k| sub.get(k))
+            });
+            let has_series_details = preferred
+                .is_some_and(|e| serde_json::from_value::<TVSeriesDetails>(e.data.clone()).is_ok());
+            if !has_series_details {
+                continue;
+            }
+            let has_live_episode = sub.iter().any(|(key, entry)| {
+                if !key.starts_with("season_") {
+                    return false;
+                }
+                serde_json::from_value::<TVSeasonDetails>(entry.data.clone()).is_ok_and(|season| {
+                    season
+                        .episodes
+                        .iter()
+                        .any(|ep| live_tv_episode_ids.contains(&ep.id))
+                })
+            });
+            if has_live_episode {
+                tv.insert(series_id);
+            }
+        }
+    }
+
     (movies, tv)
+}
+
+fn library_tmdb_ids(handles: &DiscoverHandles) -> (HashSet<i32>, HashSet<i32>) {
+    let mut existing_file_ids = HashSet::new();
+    {
+        let tree_guard = handles.tree.read().unwrap();
+        collect_tree_file_ids(&tree_guard.root, &mut existing_file_ids);
+    }
+    if existing_file_ids.is_empty() {
+        return (HashSet::new(), HashSet::new());
+    }
+    let Ok(matched) = handles.matched_store.get_matched_snapshot() else {
+        return (HashSet::new(), HashSet::new());
+    };
+    let Ok(cache) = handles.tmdb_store.get_cache_snapshot() else {
+        return (HashSet::new(), HashSet::new());
+    };
+    library_tmdb_ids_from_snapshots(&existing_file_ids, &matched, &cache)
 }
 
 fn watchlist_key_set(handles: &DiscoverHandles) -> HashSet<(i32, bool)> {
@@ -160,6 +291,7 @@ fn watchlist_key_set(handles: &DiscoverHandles) -> HashSet<(i32, bool)> {
 
 fn current_browse_query(app: &AppWindow, include_search: bool, page: i32) -> DiscoverBrowseQuery {
     DiscoverBrowseQuery {
+        is_tv: app.get_discover_is_tv(),
         decade: app.get_discover_decade(),
         year: app.get_discover_year(),
         genre_id: app.get_discover_genre_id(),
@@ -202,23 +334,21 @@ fn build_item(
         "Upcoming".to_string()
     } else if in_library {
         "In library".to_string()
-    } else if year_num == now_year {
-        "New".to_string()
     } else if !rating.is_empty() {
         format!("★ {rating}")
+    } else if year_num == now_year {
+        "New".to_string()
     } else {
         String::new()
     };
 
     let mut meta_parts: Vec<String> = Vec::new();
+    meta_parts.push(if is_tv { "TV" } else { "Movie" }.to_string());
     if !year.is_empty() {
         meta_parts.push(year.to_string());
     }
     if !genres.is_empty() {
         meta_parts.push(genres.clone());
-    }
-    if !rating.is_empty() && !badge.starts_with('★') {
-        meta_parts.push(format!("★ {rating}"));
     }
     let subtitle = meta_parts.join(" · ");
 
@@ -307,6 +437,22 @@ fn apply_discover_models(
     app.set_discover_has_more(
         cached.page > 0 && cached.page < cached.total_pages && local_filter.is_empty(),
     );
+
+    // Keep open detail modal's watchlist and library badges synced too.
+    let mut detail = app.get_discover_detail();
+    if detail.open && detail.tmdb_id > 0 {
+        let now_saved = watchlist_keys.contains(&(detail.tmdb_id, detail.is_tv));
+        let now_in_lib = if detail.is_tv {
+            library_tv.contains(&detail.tmdb_id)
+        } else {
+            library_movies.contains(&detail.tmdb_id)
+        };
+        if detail.in_watchlist != now_saved || detail.in_library != now_in_lib {
+            detail.in_watchlist = now_saved;
+            detail.in_library = now_in_lib;
+            app.set_discover_detail(detail);
+        }
+    }
 
     let mut seen_paths = HashSet::new();
     missing_posters.retain(|p| seen_paths.insert(p.clone()));
@@ -457,13 +603,398 @@ fn run_browse_fetch(
     });
 }
 
-pub(super) fn install(app: &AppWindow, services: &Services) {
+fn genres_model(names: Vec<String>) -> ModelRc<SharedString> {
+    let items: Vec<SharedString> = names.into_iter().map(SharedString::from).collect();
+    ModelRc::new(VecModel::from(items))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_detail_modal(
+    app: &AppWindow,
+    tmdb_id: i32,
+    is_tv: bool,
+    title: String,
+    year: String,
+    rating: String,
+    genres: String,
+    overview: String,
+    detail_gen: Arc<AtomicU64>,
+    cached: Arc<Mutex<CachedDiscover>>,
+    handles: DiscoverHandles,
+) {
+    let gen = detail_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let watchlist_keys = watchlist_key_set(&handles);
+    let (library_movies, library_tv) = library_tmdb_ids(&handles);
+    let in_watchlist = watchlist_keys.contains(&(tmdb_id, is_tv));
+    let in_library = if is_tv {
+        library_tv.contains(&tmdb_id)
+    } else {
+        library_movies.contains(&tmdb_id)
+    };
+    let (tint, _) = tint_for_id(tmdb_id);
+
+    // Grab cached paths immediately if present in current browse cache.
+    let (cached_poster_path, cached_backdrop_path, cached_votes) = {
+        let guard = cached.lock().unwrap();
+        guard
+            .entries
+            .iter()
+            .find(|e| e.id == tmdb_id && e.is_tv() == is_tv)
+            .map(|e| (e.poster_path.clone(), e.backdrop_path.clone(), e.vote_count))
+            .unwrap_or_default()
+    };
+
+    let poster = if !cached_poster_path.is_empty() {
+        load_cached_poster(&cached_poster_path).unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let backdrop = if !cached_backdrop_path.is_empty() {
+        load_cached_backdrop(&cached_backdrop_path).unwrap_or_default()
+    } else {
+        Default::default()
+    };
+
+    let initial_genres: Vec<String> = genres
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let query = if year.is_empty() || is_tv {
+        title.clone()
+    } else {
+        format!("{title} {year}")
+    };
+
+    app.set_discover_detail(DiscoverDetailItem {
+        open: true,
+        loading: tmdb_id > 0 && handles.tmdb_api.active_key_source_label().is_some(),
+        tmdb_id,
+        is_tv,
+        title: title.clone().into(),
+        tagline: "".into(),
+        year: year.clone().into(),
+        release_date: "".into(),
+        runtime: "".into(),
+        status: "".into(),
+        language: "".into(),
+        country: "".into(),
+        seasons: "".into(),
+        episodes: "".into(),
+        network: "".into(),
+        studio: "".into(),
+        overview: overview.clone().into(),
+        genres: genres_model(initial_genres),
+        genres_line: genres.clone().into(),
+        tmdb_rating: rating.clone().into(),
+        tmdb_votes: format_vote_count(cached_votes).into(),
+        imdb_rating: "".into(),
+        imdb_votes: "".into(),
+        imdb_id: "".into(),
+        in_watchlist,
+        in_library,
+        query: query.clone().into(),
+        tint,
+        poster,
+        backdrop,
+    });
+
+    if tmdb_id <= 0 || handles.tmdb_api.active_key_source_label().is_none() {
+        return;
+    }
+
+    let weak = app.as_weak();
+    let rt = handles.rt.clone();
+    rt.spawn(async move {
+        struct LoadedDetail {
+            title: String,
+            tagline: String,
+            year: String,
+            release_date: String,
+            runtime: String,
+            status: String,
+            language: String,
+            country: String,
+            seasons: String,
+            episodes: String,
+            network: String,
+            studio: String,
+            overview: String,
+            genres: Vec<String>,
+            tmdb_rating: String,
+            tmdb_votes: String,
+            imdb_id: String,
+            poster_path: String,
+            backdrop_path: String,
+        }
+
+        let loaded = if is_tv {
+            let Ok(d) = handles.tmdb_api.get_tv_series_details(tmdb_id).await else {
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    if detail_gen.load(Ordering::SeqCst) == gen {
+                        let mut cur = app.get_discover_detail();
+                        cur.loading = false;
+                        app.set_discover_detail(cur);
+                    }
+                });
+                return;
+            };
+            let imdb_id = handles
+                .tmdb_api
+                .get_tv_external_ids(tmdb_id)
+                .await
+                .ok()
+                .and_then(|e| e.imdb_id)
+                .unwrap_or_default();
+            let yr = d.first_air_date.get(..4).unwrap_or("").to_string();
+            let runtime = d
+                .episode_run_time
+                .first()
+                .copied()
+                .filter(|&m| m > 0)
+                .map(|m| format!("{m}m / ep"))
+                .unwrap_or_default();
+            let language = d
+                .spoken_languages
+                .first()
+                .map(|l| {
+                    if !l.english_name.is_empty() {
+                        l.english_name.clone()
+                    } else {
+                        l.name.clone()
+                    }
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| d.original_language.to_uppercase());
+            let country = d.origin_country.join(", ");
+            let network = d
+                .networks
+                .iter()
+                .filter(|n| !n.name.is_empty())
+                .take(2)
+                .map(|n| n.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            LoadedDetail {
+                title: if d.name.is_empty() { title } else { d.name },
+                tagline: d.tagline.trim().to_string(),
+                year: if yr.is_empty() { year } else { yr },
+                release_date: format_short_date(&d.first_air_date),
+                runtime,
+                status: d.status,
+                language,
+                country,
+                seasons: if d.number_of_seasons > 0 {
+                    d.number_of_seasons.to_string()
+                } else {
+                    String::new()
+                },
+                episodes: if d.number_of_episodes > 0 {
+                    d.number_of_episodes.to_string()
+                } else {
+                    String::new()
+                },
+                network,
+                studio: String::new(),
+                overview: if d.overview.trim().is_empty() {
+                    overview
+                } else {
+                    d.overview.trim().to_string()
+                },
+                genres: d
+                    .genres
+                    .into_iter()
+                    .map(|g| g.name)
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                tmdb_rating: if d.vote_average > 0.05 {
+                    format!("{:.1}", d.vote_average)
+                } else {
+                    rating
+                },
+                tmdb_votes: format_vote_count(d.vote_count),
+                imdb_id,
+                poster_path: d.poster_path,
+                backdrop_path: d.backdrop_path,
+            }
+        } else {
+            let Ok(d) = handles.tmdb_api.get_movie_details(tmdb_id).await else {
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    if detail_gen.load(Ordering::SeqCst) == gen {
+                        let mut cur = app.get_discover_detail();
+                        cur.loading = false;
+                        app.set_discover_detail(cur);
+                    }
+                });
+                return;
+            };
+            let yr = d.release_date.get(..4).unwrap_or("").to_string();
+            let language = d
+                .spoken_languages
+                .first()
+                .map(|l| {
+                    if !l.english_name.is_empty() {
+                        l.english_name.clone()
+                    } else {
+                        l.name.clone()
+                    }
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default();
+            let country = d
+                .production_countries
+                .iter()
+                .filter(|c| !c.name.is_empty())
+                .take(2)
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let studio = d
+                .production_companies
+                .iter()
+                .filter(|c| !c.name.is_empty())
+                .take(2)
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            LoadedDetail {
+                title: if d.title.is_empty() { title } else { d.title },
+                tagline: d.tagline.trim().to_string(),
+                year: if yr.is_empty() { year } else { yr },
+                release_date: format_short_date(&d.release_date),
+                runtime: format_runtime_mins(d.runtime),
+                status: d.status,
+                language,
+                country,
+                seasons: String::new(),
+                episodes: String::new(),
+                network: String::new(),
+                studio,
+                overview: if d.overview.trim().is_empty() {
+                    overview
+                } else {
+                    d.overview.trim().to_string()
+                },
+                genres: d
+                    .genres
+                    .into_iter()
+                    .map(|g| g.name)
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                tmdb_rating: if d.vote_average > 0.05 {
+                    format!("{:.1}", d.vote_average)
+                } else {
+                    rating
+                },
+                tmdb_votes: format_vote_count(d.vote_count),
+                imdb_id: d.imdb_id,
+                poster_path: d.poster_path,
+                backdrop_path: d.backdrop_path,
+            }
+        };
+
+        if !loaded.poster_path.is_empty() && load_cached_poster(&loaded.poster_path).is_none() {
+            download_posters(vec![loaded.poster_path.clone()]).await;
+        }
+        if !loaded.backdrop_path.is_empty() {
+            download_backdrop_hd(loaded.backdrop_path.clone()).await;
+        }
+
+        let (imdb_rating, imdb_votes) = if !loaded.imdb_id.is_empty() {
+            handles
+                .imdb_store
+                .get_cache_snapshot()
+                .ok()
+                .and_then(|c| c.ratings.get(&loaded.imdb_id).cloned())
+                .map(|r| {
+                    let score = r
+                        .rating
+                        .filter(|&v| v > 0.0)
+                        .map(|v| format!("{v:.1}"))
+                        .unwrap_or_default();
+                    let votes = r
+                        .votes
+                        .filter(|&v| v > 0)
+                        .map(compact_votes)
+                        .unwrap_or_default();
+                    (score, votes)
+                })
+                .unwrap_or_default()
+        } else {
+            (String::new(), String::new())
+        };
+
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            if detail_gen.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let cur = app.get_discover_detail();
+            if !cur.open {
+                return;
+            }
+            let poster = if !loaded.poster_path.is_empty() {
+                load_cached_poster(&loaded.poster_path).unwrap_or(cur.poster)
+            } else {
+                cur.poster
+            };
+            let backdrop = if !loaded.backdrop_path.is_empty() {
+                load_cached_backdrop(&loaded.backdrop_path).unwrap_or(cur.backdrop)
+            } else {
+                cur.backdrop
+            };
+            let genres_line = loaded.genres.join(", ");
+            let q = if loaded.year.is_empty() || is_tv {
+                loaded.title.clone()
+            } else {
+                format!("{} {}", loaded.title, loaded.year)
+            };
+            let watchlist_keys = watchlist_key_set(&handles);
+            app.set_discover_detail(DiscoverDetailItem {
+                open: true,
+                loading: false,
+                tmdb_id,
+                is_tv,
+                title: loaded.title.into(),
+                tagline: loaded.tagline.into(),
+                year: loaded.year.into(),
+                release_date: loaded.release_date.into(),
+                runtime: loaded.runtime.into(),
+                status: loaded.status.into(),
+                language: loaded.language.into(),
+                country: loaded.country.into(),
+                seasons: loaded.seasons.into(),
+                episodes: loaded.episodes.into(),
+                network: loaded.network.into(),
+                studio: loaded.studio.into(),
+                overview: loaded.overview.into(),
+                genres: genres_model(loaded.genres),
+                genres_line: genres_line.into(),
+                tmdb_rating: loaded.tmdb_rating.into(),
+                tmdb_votes: loaded.tmdb_votes.into(),
+                imdb_rating: imdb_rating.into(),
+                imdb_votes: imdb_votes.into(),
+                imdb_id: loaded.imdb_id.into(),
+                in_watchlist: watchlist_keys.contains(&(tmdb_id, is_tv)),
+                in_library: cur.in_library,
+                query: q.into(),
+                tint: cur.tint,
+                poster,
+                backdrop,
+            });
+        });
+    });
+}
+
+pub(super) fn install(app: &AppWindow, services: &Services, state: &UiState) {
     let cached = Arc::new(Mutex::new(CachedDiscover::default()));
     let generation = Arc::new(AtomicU64::new(0));
+    let detail_generation = Arc::new(AtomicU64::new(0));
     let handles = DiscoverHandles {
         tmdb_api: services.tmdb_api.clone(),
+        tree: state.tree.clone(),
         matched_store: services.matched_store.clone(),
         tmdb_store: services.tmdb_store.clone(),
+        imdb_store: services.imdb_store.clone(),
         watchlist_sync: services.watchlist_sync.clone(),
         rt: services.rt.clone(),
     };
@@ -556,7 +1087,7 @@ pub(super) fn install(app: &AppWindow, services: &Services) {
         let weak = app.as_weak();
         let cached = cached.clone();
         let generation = generation.clone();
-        let handles = handles;
+        let handles = handles.clone();
         move || {
             let Some(app) = weak.upgrade() else {
                 return;
@@ -581,4 +1112,172 @@ pub(super) fn install(app: &AppWindow, services: &Services) {
             }
         }
     });
+
+    app.on_discover_open_detail({
+        let weak = app.as_weak();
+        let detail_gen = detail_generation.clone();
+        let cached = cached.clone();
+        let handles = handles;
+        move |tmdb_id, is_tv, title, year, rating, genres, overview| {
+            if let Some(app) = weak.upgrade() {
+                open_detail_modal(
+                    &app,
+                    tmdb_id,
+                    is_tv,
+                    title.to_string(),
+                    year.to_string(),
+                    rating.to_string(),
+                    genres.to_string(),
+                    overview.to_string(),
+                    detail_gen.clone(),
+                    cached.clone(),
+                    handles.clone(),
+                );
+            }
+        }
+    });
+
+    app.on_discover_close_detail({
+        let weak = app.as_weak();
+        let detail_gen = detail_generation;
+        move || {
+            detail_gen.fetch_add(1, Ordering::SeqCst);
+            if let Some(app) = weak.upgrade() {
+                let mut cur = app.get_discover_detail();
+                cur.open = false;
+                cur.loading = false;
+                app.set_discover_detail(cur);
+            }
+        }
+    });
+
+    app.on_discover_open_external(|kind, tmdb_id, is_tv, imdb_id| {
+        let url = match kind.as_str() {
+            "imdb" if !imdb_id.is_empty() => format!("https://www.imdb.com/title/{imdb_id}/"),
+            "tmdb" if tmdb_id > 0 => format!(
+                "https://www.themoviedb.org/{}/{}",
+                if is_tv { "tv" } else { "movie" },
+                tmdb_id
+            ),
+            "letterboxd" if tmdb_id > 0 && !is_tv => {
+                format!("https://letterboxd.com/tmdb/{tmdb_id}/")
+            }
+            _ => return,
+        };
+        let _ = open::that(url);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::tmdb::Episode;
+    use crate::storage::tmdb_store::CacheEntry;
+    use std::collections::HashMap;
+
+    #[test]
+    fn library_ids_require_live_file_and_metadata() {
+        let existing: HashSet<String> = ["100", "200", "300"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+
+        let mut matched = MatchedData::default();
+        // Live movie with metadata -> included
+        matched.movies.insert("100".into(), 10);
+        // Deleted movie with stale match + metadata -> excluded
+        matched.movies.insert("999".into(), 11);
+        // Live movie with no metadata in TMDB cache -> excluded
+        matched.movies.insert("200".into(), 12);
+        // Live TV episode matched to TMDB with metadata -> included
+        matched.tv.insert("300".into(), 5001);
+        // Deleted TV episode with stale match + metadata -> excluded
+        matched.tv.insert("888".into(), 6001);
+
+        let mut cache = TMDBCache::default();
+        for (id, title) in [(10, "Live Movie"), (11, "Deleted Movie")] {
+            let mut sub = HashMap::new();
+            sub.insert(
+                "details_en-US".into(),
+                CacheEntry {
+                    data: serde_json::to_value(MovieDetails {
+                        id,
+                        title: title.into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                },
+            );
+            cache.movies.insert(id.to_string(), sub);
+        }
+
+        // TV show 50 has live matched episode 5001 -> included
+        let mut live_show = HashMap::new();
+        live_show.insert(
+            "details_en-US".into(),
+            CacheEntry {
+                data: serde_json::to_value(TVSeriesDetails {
+                    id: 50,
+                    name: "Live Show".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            },
+        );
+        live_show.insert(
+            "season_1_en-US".into(),
+            CacheEntry {
+                data: serde_json::to_value(TVSeasonDetails {
+                    season_number: 1,
+                    episodes: vec![Episode {
+                        id: 5001,
+                        episode_number: 1,
+                        season_number: 1,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap(),
+            },
+        );
+        cache.tv.insert("50".into(), live_show);
+
+        // TV show 60 only has deleted episode 6001 -> excluded
+        let mut deleted_show = HashMap::new();
+        deleted_show.insert(
+            "details_en-US".into(),
+            CacheEntry {
+                data: serde_json::to_value(TVSeriesDetails {
+                    id: 60,
+                    name: "Deleted Show".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            },
+        );
+        deleted_show.insert(
+            "season_1_en-US".into(),
+            CacheEntry {
+                data: serde_json::to_value(TVSeasonDetails {
+                    season_number: 1,
+                    episodes: vec![Episode {
+                        id: 6001,
+                        episode_number: 1,
+                        season_number: 1,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap(),
+            },
+        );
+        cache.tv.insert("60".into(), deleted_show);
+
+        let (movies, tv) = library_tmdb_ids_from_snapshots(&existing, &matched, &cache);
+        assert!(movies.contains(&10));
+        assert!(!movies.contains(&11));
+        assert!(!movies.contains(&12));
+        assert!(tv.contains(&50));
+        assert!(!tv.contains(&60));
+    }
 }

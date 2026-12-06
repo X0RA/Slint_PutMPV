@@ -90,26 +90,55 @@ impl TMDBAPI {
                 ("page", page.to_string()),
             ];
             if query.year > 0 {
-                params.push(("primary_release_year", query.year.to_string()));
+                params.push((
+                    if query.is_tv {
+                        "first_air_date_year"
+                    } else {
+                        "primary_release_year"
+                    },
+                    query.year.to_string(),
+                ));
             }
-            ("/search/movie", params)
+            (
+                if query.is_tv {
+                    "/search/tv"
+                } else {
+                    "/search/movie"
+                },
+                params,
+            )
         } else if query.sort == "pop-week" && query.decade == 0 && query.genre_id == 0 {
             let params = vec![
                 ("language", LANGUAGE.to_string()),
                 ("page", page.to_string()),
             ];
-            ("/trending/movie/week", params)
+            (
+                if query.is_tv {
+                    "/trending/tv/week"
+                } else {
+                    "/trending/movie/week"
+                },
+                params,
+            )
         } else {
             let today_days = unix_days_now();
-            let params = build_discover_movie_params(query, today_days);
-            ("/discover/movie", params)
+            let params = build_discover_browse_params(query, today_days);
+            (
+                if query.is_tv {
+                    "/discover/tv"
+                } else {
+                    "/discover/movie"
+                },
+                params,
+            )
         };
 
         let val = self.request_json(path, &params).await?;
         let mut parsed: DiscoverChartResponse = serde_json::from_value(val)?;
+        let default_type = if query.is_tv { "tv" } else { "movie" };
         for entry in &mut parsed.results {
             if entry.media_type.is_empty() {
-                entry.media_type = "movie".into();
+                entry.media_type = default_type.into();
             }
         }
         parsed
@@ -445,17 +474,19 @@ where
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoverBrowseQuery {
+    /// `false` = Movies, `true` = TV shows.
+    pub is_tv: bool,
     /// `0` = Any decade, `-1` = Upcoming, `1870..=2020` = Decade start year.
     pub decade: i32,
     /// `0` = All years in decade, or explicit year e.g. `2024`.
     pub year: i32,
-    /// `0` = Any genre, or TMDB movie genre id.
+    /// `0` = Any genre, or TMDB genre id.
     pub genre_id: i32,
     /// Sort identifier matching Discover UI (`pop-month`, `pop-week`, `pop-year`,
     /// `pop-all`, `date-new`, `date-old`, `rate-high`, `rate-low`, `len-short`,
     /// `len-long`, `name`).
     pub sort: String,
-    /// Optional search query; when non-empty queries `/search/movie`.
+    /// Optional search query; when non-empty queries `/search/movie` or `/search/tv`.
     pub search: String,
     /// 1-based page number.
     pub page: i32,
@@ -464,6 +495,7 @@ pub struct DiscoverBrowseQuery {
 impl Default for DiscoverBrowseQuery {
     fn default() -> Self {
         Self {
+            is_tv: false,
             decade: 2020,
             year: 0,
             genre_id: 0,
@@ -504,7 +536,16 @@ fn format_ymd_from_unix_days(days: i64) -> String {
     format!("{year:04}-{m:02}-{d:02}")
 }
 
-fn build_discover_movie_params(
+fn map_movie_genre_to_tv(genre_id: i32) -> i32 {
+    match genre_id {
+        28 | 12 => 10759,     // Action / Adventure -> Action & Adventure
+        878 | 14 => 10765,    // Sci-Fi / Fantasy -> Sci-Fi & Fantasy
+        10752 => 10768,       // War -> War & Politics
+        other => other,
+    }
+}
+
+fn build_discover_browse_params(
     query: &DiscoverBrowseQuery,
     today_days: i64,
 ) -> Vec<(&'static str, String)> {
@@ -517,30 +558,65 @@ fn build_discover_movie_params(
     let upcoming = query.decade < 0;
     let today_str = format_ymd_from_unix_days(today_days);
     let tomorrow_str = format_ymd_from_unix_days(today_days + 1);
+    let (date_gte_key, date_lte_key) = if query.is_tv {
+        ("first_air_date.gte", "first_air_date.lte")
+    } else {
+        ("primary_release_date.gte", "primary_release_date.lte")
+    };
 
     let (sort_by, min_votes, runtime_lte, runtime_gte, cap_release_to_today) = match query.sort.as_str() {
-        "name" => ("original_title.asc", Some(50), None, None, false),
-        "date-new" => ("primary_release_date.desc", Some(20), None, None, !upcoming),
-        "date-old" => ("primary_release_date.asc", Some(20), None, None, false),
-        "rate-high" => ("vote_average.desc", Some(300), None, None, false),
-        "rate-low" => ("vote_average.asc", Some(300), None, None, false),
-        "len-short" => ("popularity.desc", Some(50), Some(95), Some(40), false),
-        "len-long" => ("popularity.desc", Some(50), None, Some(135), false),
+        "name" => (
+            if query.is_tv { "original_name.asc" } else { "original_title.asc" },
+            Some(50),
+            None,
+            None,
+            false,
+        ),
+        "date-new" => (
+            if query.is_tv { "first_air_date.desc" } else { "primary_release_date.desc" },
+            Some(20),
+            None,
+            None,
+            !upcoming,
+        ),
+        "date-old" => (
+            if query.is_tv { "first_air_date.asc" } else { "primary_release_date.asc" },
+            Some(20),
+            None,
+            None,
+            false,
+        ),
+        "rate-high" => ("vote_average.desc", Some(if query.is_tv { 150 } else { 300 }), None, None, false),
+        "rate-low" => ("vote_average.asc", Some(if query.is_tv { 150 } else { 300 }), None, None, false),
+        "len-short" => (
+            "popularity.desc",
+            Some(50),
+            Some(if query.is_tv { 35 } else { 95 }),
+            Some(if query.is_tv { 15 } else { 40 }),
+            false,
+        ),
+        "len-long" => (
+            "popularity.desc",
+            Some(50),
+            None,
+            Some(if query.is_tv { 50 } else { 135 }),
+            false,
+        ),
         "pop-all" => ("vote_count.desc", None, None, None, false),
         "pop-week" => ("popularity.desc", Some(50), None, None, false),
-        "pop-year" => ("popularity.desc", Some(500), None, None, false),
-        _ => ("popularity.desc", Some(100), None, None, false), // pop-month default
+        "pop-year" => ("popularity.desc", Some(if query.is_tv { 250 } else { 500 }), None, None, false),
+        _ => ("popularity.desc", Some(if query.is_tv { 50 } else { 100 }), None, None, false),
     };
 
     params.push(("sort_by", sort_by.to_string()));
 
     if upcoming {
-        params.push(("primary_release_date.gte", tomorrow_str));
+        params.push((date_gte_key, tomorrow_str));
     } else if query.year > 0 {
-        params.push(("primary_release_date.gte", format!("{:04}-01-01", query.year)));
+        params.push((date_gte_key, format!("{:04}-01-01", query.year)));
         let lte = format!("{:04}-12-31", query.year);
         params.push((
-            "primary_release_date.lte",
+            date_lte_key,
             if cap_release_to_today && lte > today_str {
                 today_str
             } else {
@@ -548,10 +624,10 @@ fn build_discover_movie_params(
             },
         ));
     } else if query.decade >= 1870 {
-        params.push(("primary_release_date.gte", format!("{:04}-01-01", query.decade)));
+        params.push((date_gte_key, format!("{:04}-01-01", query.decade)));
         let lte = format!("{:04}-12-31", query.decade + 9);
         params.push((
-            "primary_release_date.lte",
+            date_lte_key,
             if cap_release_to_today && lte > today_str {
                 today_str
             } else {
@@ -559,11 +635,16 @@ fn build_discover_movie_params(
             },
         ));
     } else if cap_release_to_today {
-        params.push(("primary_release_date.lte", today_str));
+        params.push((date_lte_key, today_str));
     }
 
     if query.genre_id > 0 {
-        params.push(("with_genres", query.genre_id.to_string()));
+        let gid = if query.is_tv {
+            map_movie_genre_to_tv(query.genre_id)
+        } else {
+            query.genre_id
+        };
+        params.push(("with_genres", gid.to_string()));
     }
     if !upcoming {
         if let Some(votes) = min_votes {
@@ -1153,6 +1234,7 @@ mod tests {
     #[test]
     fn discover_browse_params_handle_decade_year_genre_and_upcoming() {
         let q = DiscoverBrowseQuery {
+            is_tv: false,
             decade: 2020,
             year: 0,
             genre_id: 878,
@@ -1160,14 +1242,30 @@ mod tests {
             search: String::new(),
             page: 1,
         };
-        let params = build_discover_movie_params(&q, 20_500);
+        let params = build_discover_browse_params(&q, 20_500);
         assert!(params.contains(&("primary_release_date.gte", "2020-01-01".into())));
         assert!(params.contains(&("primary_release_date.lte", "2029-12-31".into())));
         assert!(params.contains(&("with_genres", "878".into())));
         assert!(params.contains(&("sort_by", "popularity.desc".into())));
         assert!(params.contains(&("vote_count.gte", "100".into())));
 
+        let tv_q = DiscoverBrowseQuery {
+            is_tv: true,
+            decade: 2020,
+            year: 2024,
+            genre_id: 878,
+            sort: "date-new".into(),
+            search: String::new(),
+            page: 1,
+        };
+        let tv_params = build_discover_browse_params(&tv_q, 20_500);
+        assert!(tv_params.contains(&("first_air_date.gte", "2024-01-01".into())));
+        assert!(tv_params.contains(&("first_air_date.lte", "2024-12-31".into())));
+        assert!(tv_params.contains(&("with_genres", "10765".into())));
+        assert!(tv_params.contains(&("sort_by", "first_air_date.desc".into())));
+
         let upcoming = DiscoverBrowseQuery {
+            is_tv: false,
             decade: -1,
             year: 0,
             genre_id: 0,
@@ -1175,7 +1273,7 @@ mod tests {
             search: String::new(),
             page: 1,
         };
-        let up_params = build_discover_movie_params(&upcoming, 19_723);
+        let up_params = build_discover_browse_params(&upcoming, 19_723);
         assert!(up_params.contains(&("primary_release_date.gte", "2024-01-02".into())));
         assert!(!up_params.iter().any(|(k, _)| *k == "vote_count.gte"));
     }

@@ -46,6 +46,7 @@ fn main() -> Result<()> {
     let tvmaze_store = Arc::new(TVMazeStore::load()?);
     let imdb_store = Arc::new(ImdbStore::load()?);
     let tmdb_api = Arc::new(metadata::TMDBAPI::new(config.clone(), tmdb_store.clone()));
+    let mdblist_api = Arc::new(metadata::MDBListAPI::new(config.clone()));
     let tvmaze_api = Arc::new(metadata::TVMazeAPI::new(tvmaze_store.clone()));
     let metadata_api = Arc::new(metadata::MetadataAPI::new(
         matched_store.clone(),
@@ -114,6 +115,7 @@ fn main() -> Result<()> {
         imdb_store,
         metadata_api,
         tmdb_api,
+        mdblist_api,
         tvmaze_api,
         file_state,
         watch_sync,

@@ -98,6 +98,9 @@ pub(crate) fn install(
             app.set_tmdb_local_key(local_key.into());
             app.set_tmdb_putio_key(putio_key.into());
             app.set_tmdb_source(tmdb_source);
+            app.set_mdblist_local_key(config.mdblist_local_key().into());
+            app.set_mdblist_putio_key(config.mdblist_putio_key().into());
+            app.set_mdblist_source(source_to_index(&config.mdblist_source()));
             app.set_auto_metadata_fetch_enabled(config.auto_metadata_fetch());
             app.set_show_episode_skip_buttons(config.show_episode_skip_buttons());
             app.set_watchlist_enabled(config.watchlist_enabled());
@@ -150,7 +153,7 @@ pub(crate) fn install(
             let rows = vec![
                 LocalDataRow {
                     name: "App configuration".into(),
-                    desc: "OAuth token, TMDB keys and selected sync profile.".into(),
+                    desc: "OAuth token, TMDB and MDBList keys, and selected sync profile.".into(),
                     path: path_label(&config_path).into(),
                     enabled: true,
                 },
@@ -440,6 +443,216 @@ pub(crate) fn install(
                     app.set_tmdb_status(message.into());
                     app.invoke_settings_refresh();
                     app.invoke_discover_refresh(true);
+                });
+            });
+        }
+    });
+
+    app.on_mdblist_source_changed({
+        let weak = weak.clone();
+        let cfg = config.clone();
+        move |source| {
+            let value = if source == 1 { "putio" } else { "local" };
+            if let Err(e) = cfg.set_mdblist_source(value) {
+                warn!("save MDBList source: {e}");
+            }
+            if let Some(app) = weak.upgrade() {
+                app.set_mdblist_status_tone(0);
+                app.set_mdblist_status(
+                    format!(
+                        "Using {} MDBList key.",
+                        if source == 1 {
+                            "put.io shared"
+                        } else {
+                            "local"
+                        }
+                    )
+                    .into(),
+                );
+                app.invoke_settings_refresh();
+            }
+        }
+    });
+
+    app.on_mdblist_save_local({
+        let weak = weak.clone();
+        let cfg = config.clone();
+        move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let key = app.get_mdblist_local_key().to_string();
+            match cfg.set_mdblist_local_key(&key) {
+                Ok(()) => {
+                    app.set_mdblist_status_tone(1);
+                    app.set_mdblist_status("Saved local MDBList key.".into());
+                }
+                Err(e) => {
+                    app.set_mdblist_status_tone(2);
+                    app.set_mdblist_status(format!("Could not save local key: {e}").into());
+                }
+            }
+            app.invoke_settings_refresh();
+        }
+    });
+
+    app.on_mdblist_delete_local({
+        let weak = weak.clone();
+        let cfg = config.clone();
+        move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            match cfg.set_mdblist_local_key("") {
+                Ok(()) => {
+                    app.set_mdblist_local_key("".into());
+                    app.set_mdblist_status_tone(0);
+                    app.set_mdblist_status("Cleared local MDBList key.".into());
+                }
+                Err(e) => {
+                    app.set_mdblist_status_tone(2);
+                    app.set_mdblist_status(format!("Could not clear local key: {e}").into());
+                }
+            }
+            app.invoke_settings_refresh();
+        }
+    });
+
+    app.on_mdblist_test_key({
+        let weak = weak.clone();
+        let api = services.mdblist_api.clone();
+        let rt = rt.clone();
+        move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            if app.get_mdblist_testing() {
+                return;
+            }
+            app.set_mdblist_testing(true);
+            app.set_mdblist_status_tone(0);
+            app.set_mdblist_status("Testing active MDBList key…".into());
+            let weak = weak.clone();
+            let api = api.clone();
+            rt.spawn(async move {
+                let res = api.test_api_key().await;
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    app.set_mdblist_testing(false);
+                    match res {
+                        Ok(msg) => {
+                            app.set_mdblist_status_tone(1);
+                            app.set_mdblist_status(msg.clone().into());
+                            super::toast::show(
+                                &app,
+                                super::toast::ToastKind::Success,
+                                "MDBList key valid",
+                                msg,
+                            );
+                        }
+                        Err(err) => {
+                            let msg = format!("MDBList key test failed: {err}");
+                            app.set_mdblist_status_tone(2);
+                            app.set_mdblist_status(msg.clone().into());
+                            super::toast::show(
+                                &app,
+                                super::toast::ToastKind::Error,
+                                "MDBList key failed",
+                                err.to_string(),
+                            );
+                        }
+                    }
+                });
+            });
+        }
+    });
+
+    app.on_mdblist_replace_putio({
+        let weak = weak.clone();
+        let cfg = config.clone();
+        let client = services.client.clone();
+        let rt = rt.clone();
+        move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let value = app.get_mdblist_local_key().to_string();
+            let token = cfg.oauth_token();
+            if token.is_empty() {
+                app.set_mdblist_status_tone(2);
+                app.set_mdblist_status("Sign in before updating the put.io shared key.".into());
+                return;
+            }
+            app.set_mdblist_status_tone(0);
+            app.set_mdblist_status("Updating shared MDBList key on put.io...".into());
+            let weak = weak.clone();
+            let cfg = cfg.clone();
+            let client = client.clone();
+            rt.spawn(async move {
+                let (tone, message) = match putio::config_kv::put(
+                    &client,
+                    &token,
+                    putio::config_kv::MDBLIST_KEY,
+                    &value,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        match putio::config_kv::get(&client, &token, putio::config_kv::MDBLIST_KEY)
+                            .await
+                        {
+                            Ok(fresh) => {
+                                let _ = cfg.set_mdblist_putio_key(&fresh);
+                                (1, "Updated shared MDBList key on put.io.".to_string())
+                            }
+                            Err(e) => (0, format!("Updated shared key, but refresh failed: {e}")),
+                        }
+                    }
+                    Err(e) => (2, format!("Could not update shared key: {e}")),
+                };
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    app.set_mdblist_status_tone(tone);
+                    app.set_mdblist_status(message.into());
+                    app.invoke_settings_refresh();
+                });
+            });
+        }
+    });
+
+    app.on_mdblist_delete_putio({
+        let weak = weak.clone();
+        let cfg = config.clone();
+        let client = services.client.clone();
+        let rt = rt.clone();
+        move || {
+            let token = cfg.oauth_token();
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            if token.is_empty() {
+                app.set_mdblist_status_tone(2);
+                app.set_mdblist_status("Sign in before deleting the put.io shared key.".into());
+                return;
+            }
+            app.set_mdblist_status_tone(0);
+            app.set_mdblist_status("Deleting shared MDBList key from put.io...".into());
+            let weak = weak.clone();
+            let cfg = cfg.clone();
+            let client = client.clone();
+            rt.spawn(async move {
+                let (tone, message) =
+                    match putio::config_kv::delete(&client, &token, putio::config_kv::MDBLIST_KEY)
+                        .await
+                    {
+                        Ok(()) => {
+                            let _ = cfg.set_mdblist_putio_key("");
+                            (0, "Deleted shared MDBList key from put.io.".to_string())
+                        }
+                        Err(e) => (2, format!("Could not delete shared key: {e}")),
+                    };
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    app.set_mdblist_status_tone(tone);
+                    app.set_mdblist_status(message.into());
+                    app.invoke_settings_refresh();
                 });
             });
         }

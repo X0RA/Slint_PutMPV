@@ -157,6 +157,13 @@ export component SettingsPage inherits Rectangle {
     in property <int> tmdb_status_tone: 0;
     in property <bool> tmdb_testing: false;
 
+    in-out property <string> mdblist_local_key;
+    in-out property <string> mdblist_putio_key;
+    in-out property <int> mdblist_source: 0;
+    in-out property <string> mdblist_status;
+    in property <int> mdblist_status_tone: 0;
+    in property <bool> mdblist_testing: false;
+
     in-out property <[string]> sync_profile_labels;
     in-out property <int> sync_existing_index: -1;
     in-out property <bool> sync_dropdown_open: false;
@@ -198,6 +205,12 @@ export component SettingsPage inherits Rectangle {
     callback tmdb_replace_putio();
     callback tmdb_delete_putio();
     callback tmdb_test_key();
+    callback mdblist_source_changed(source: int);
+    callback mdblist_save_local();
+    callback mdblist_delete_local();
+    callback mdblist_replace_putio();
+    callback mdblist_delete_putio();
+    callback mdblist_test_key();
     callback sync_profile_selected(index: int);
     callback sync_refresh_profiles();
     callback sync_use_existing();
@@ -475,6 +488,60 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
                 if (root.tmdb_status != "") : InfoBanner { title: "TMDB"; body: root.tmdb_status; tone: root.tmdb_status_tone; }
+                Rectangle {
+                    height: mdblist-card.preferred-height;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.panel;
+                    clip: true;
+                    mdblist-card := VerticalLayout {
+                        width: parent.width;
+                        spacing: 0px;
+                        CardHeader { title: "MDBList"; description: "Choose which MDBList key PutMPV should use for MDBList requests."; }
+                        SettingsRow {
+                            label: "Key source";
+                            hint: "Local stays on this device. Put.io shared follows your account.";
+                            HorizontalLayout {
+                                spacing: 14px;
+                                alignment: center;
+                                RadioRow { label: "Local key"; checked: root.mdblist_source == 0; clicked => { root.mdblist_source = 0; root.mdblist_source_changed(0); } }
+                                RadioRow { label: "Put.io shared key"; checked: root.mdblist_source == 1; clicked => { root.mdblist_source = 1; root.mdblist_source_changed(1); } }
+                                ButtonChip {
+                                    height: 32px;
+                                    label: root.mdblist_testing ? "Testing…" : "Test key";
+                                    icon_name: "check";
+                                    enabled: !root.mdblist_testing;
+                                    clicked => { root.mdblist_test_key(); }
+                                }
+                            }
+                        }
+                        SettingsRow {
+                            label: "Local Key";
+                            hint: "Stored on this device only.";
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: center;
+                                TextFieldBox { width: 300px; placeholder: "Enter your MDBList key"; monospace: true; text <=> root.mdblist_local_key; }
+                                ButtonChip { width: mdblist-replace-btn.width; label: "Save"; primary: true; center_content: true; clicked => { root.mdblist_save_local(); } }
+                                ButtonChip { icon_name: "trash"; danger: true; clicked => { root.mdblist_delete_local(); } }
+                            }
+                        }
+                        SettingsRow {
+                            label: "Put.io Shared Key";
+                            hint: "Cached from your put.io account config.";
+                            show_divider: false;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: center;
+                                TextFieldBox { width: 300px; text: root.mdblist_putio_key == "" ? "" : "........................"; placeholder: "No shared key found"; monospace: true; read_only: true; }
+                                mdblist-replace-btn := ButtonChip { label: "Replace"; icon_name: "arrow-up"; primary: true; center_content: true; clicked => { root.mdblist_replace_putio(); } }
+                                ButtonChip { icon_name: "trash"; danger: true; clicked => { root.mdblist_delete_putio(); } }
+                            }
+                        }
+                    }
+                }
+                if (root.mdblist_status != "") : InfoBanner { title: "MDBList"; body: root.mdblist_status; tone: root.mdblist_status_tone; }
             }
 
             if (root.section == 1) : sync-page := WatchSyncSettingsPanel {

@@ -158,8 +158,9 @@ fn apply_entries(app: &AppWindow, entries: Vec<Entry>, handles: Option<&Watchlis
     let mut missing_details = Vec::new();
     let mut missing_posters = Vec::new();
     let filter = app.get_watchlist_filter();
+    let sort = app.get_watchlist_sort();
     let query = app.get_watchlist_query_filter().trim().to_ascii_lowercase();
-    let filtered: Vec<WatchlistItem> = entries
+    let mut filtered: Vec<WatchlistItem> = entries
         .iter()
         .filter(|e| match filter {
             1 => e.kind == MediaKind::Movie,
@@ -173,8 +174,34 @@ fn apply_entries(app: &AppWindow, entries: Vec<Entry>, handles: Option<&Watchlis
         })
         .map(|e| row_with_cache(e, &cache, &mut missing_details, &mut missing_posters))
         .collect();
+    match sort {
+        1 => filtered.sort_by(|a, b| {
+            a.title
+                .to_ascii_lowercase()
+                .cmp(&b.title.to_ascii_lowercase())
+        }),
+        2 => filtered.sort_by(|a, b| b.year.as_str().cmp(a.year.as_str())),
+        3 => filtered.sort_by(|a, b| {
+            let ra = a.rating.as_str().parse::<f64>().unwrap_or(-1.0);
+            let rb = b.rating.as_str().parse::<f64>().unwrap_or(-1.0);
+            rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal)
+        }),
+        _ => {} // 0 = Recently added (sync order)
+    }
     app.set_watchlist_items(model(filtered));
     mark_saved(app);
+
+    // Keep open detail modal's watchlist badge synced when toggling watchlist.
+    let mut detail = app.get_discover_detail();
+    if detail.open && detail.tmdb_id > 0 {
+        let now_saved = entries
+            .iter()
+            .any(|e| e.tmdb_id == detail.tmdb_id && (e.kind == MediaKind::Tv) == detail.is_tv);
+        if detail.in_watchlist != now_saved {
+            detail.in_watchlist = now_saved;
+            app.set_discover_detail(detail);
+        }
+    }
 
     let Some(handles) = handles else {
         return;
@@ -345,6 +372,18 @@ pub(super) fn install(app: &AppWindow, services: &Services) {
         move |filter| {
             if let Some(app) = weak.upgrade() {
                 app.set_watchlist_filter(filter);
+                apply_entries(&app, sync.visible_entries(), Some(&handles));
+            }
+        }
+    });
+
+    app.on_watchlist_sort_changed({
+        let weak = app.as_weak();
+        let sync = services.watchlist_sync.clone();
+        let handles = handles.clone();
+        move |sort| {
+            if let Some(app) = weak.upgrade() {
+                app.set_watchlist_sort(sort);
                 apply_entries(&app, sync.visible_entries(), Some(&handles));
             }
         }

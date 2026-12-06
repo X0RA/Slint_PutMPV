@@ -269,10 +269,11 @@ impl AuthenticatedSessionRefresh {
             }
             result
         };
-        let (valid, (), key, profiles, tree) = tokio::join!(
+        let (valid, (), key, mdblist_key, profiles, tree) = tokio::join!(
             validate,
             initial_pull,
             putio::config_kv::get(&self.client, &self.token, putio::config_kv::TMDB_KEY),
+            putio::config_kv::get(&self.client, &self.token, putio::config_kv::MDBLIST_KEY),
             putio::sync::list_profiles(&self.client, &self.token, &self.cfg),
             putio::files::build_tree(self.client.clone(), self.token.clone())
         );
@@ -305,6 +306,14 @@ impl AuthenticatedSessionRefresh {
                 }
             }
             Err(err) => warn!("refresh TMDB key: {err}"),
+        }
+        match mdblist_key {
+            Ok(value) => {
+                if let Err(err) = self.cfg.set_mdblist_putio_key(&value) {
+                    warn!("save MDBList key: {err}");
+                }
+            }
+            Err(err) => warn!("refresh MDBList key: {err}"),
         }
         match profiles {
             Ok(value) => *self.sync_profiles.write().unwrap() = value,

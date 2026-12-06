@@ -26,6 +26,12 @@ pub struct ConfigFile {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tmdb_api_key_source: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mdblist_api_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mdblist_api_key_putio: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mdblist_api_key_source: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file_state_sync_profile_slug: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file_state_sync_profile_name: String,
@@ -65,6 +71,9 @@ impl Default for ConfigFile {
             tmdb_api_key: String::new(),
             tmdb_api_key_putio: String::new(),
             tmdb_api_key_source: String::new(),
+            mdblist_api_key: String::new(),
+            mdblist_api_key_putio: String::new(),
+            mdblist_api_key_source: String::new(),
             file_state_sync_profile_slug: String::new(),
             file_state_sync_profile_name: String::new(),
             files_mode: 0,
@@ -225,6 +234,42 @@ impl ConfigStore {
         let source = if source == "putio" { "putio" } else { "local" };
         self.update(|guard| {
             guard.tmdb_api_key_source = source.to_string();
+        })
+    }
+
+    pub fn mdblist_local_key(&self) -> String {
+        self.inner.lock().unwrap().mdblist_api_key.clone()
+    }
+
+    pub fn set_mdblist_local_key(&self, key: &str) -> Result<()> {
+        self.update(|guard| {
+            guard.mdblist_api_key = key.to_string();
+        })
+    }
+
+    pub fn mdblist_putio_key(&self) -> String {
+        self.inner.lock().unwrap().mdblist_api_key_putio.clone()
+    }
+
+    pub fn set_mdblist_putio_key(&self, key: &str) -> Result<()> {
+        self.update(|guard| {
+            guard.mdblist_api_key_putio = key.to_string();
+        })
+    }
+
+    pub fn mdblist_source(&self) -> String {
+        let source = self.inner.lock().unwrap().mdblist_api_key_source.clone();
+        if source == "putio" {
+            source
+        } else {
+            "local".to_string()
+        }
+    }
+
+    pub fn set_mdblist_source(&self, source: &str) -> Result<()> {
+        let source = if source == "putio" { "putio" } else { "local" };
+        self.update(|guard| {
+            guard.mdblist_api_key_source = source.to_string();
         })
     }
 
@@ -432,6 +477,26 @@ mod player_settings_tests {
         ));
         let _ = std::fs::remove_file(tmp);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mdblist_keys_and_source_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::for_test(path.clone());
+
+        assert_eq!(store.mdblist_source(), "local");
+        store.set_mdblist_local_key("local-key").unwrap();
+        store.set_mdblist_putio_key("shared-key").unwrap();
+        store.set_mdblist_source("putio").unwrap();
+
+        let persisted: ConfigFile = read_json_or_quarantine(&path).unwrap();
+        assert_eq!(persisted.mdblist_api_key, "local-key");
+        assert_eq!(persisted.mdblist_api_key_putio, "shared-key");
+        assert_eq!(persisted.mdblist_api_key_source, "putio");
+
+        store.set_mdblist_source("unexpected").unwrap();
+        assert_eq!(store.mdblist_source(), "local");
     }
 }
 
