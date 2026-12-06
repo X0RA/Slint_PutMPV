@@ -57,6 +57,101 @@ impl TMDBAPI {
         }
     }
 
+    pub fn active_key_source_label(&self) -> Option<&'static str> {
+        let local = self.cfg.tmdb_local_key();
+        let putio = self.cfg.tmdb_putio_key();
+        let has_local = !local.is_empty();
+        let has_putio = !putio.is_empty();
+        match (has_local, has_putio, self.cfg.tmdb_source().as_str()) {
+            (false, false, _) => None,
+            (true, false, _) => Some("Local key"),
+            (false, true, _) => Some("Put.io shared key"),
+            (true, true, "putio") => Some("Put.io shared key"),
+            (true, true, _) => Some("Local key"),
+        }
+    }
+
+    pub async fn test_api_key(&self) -> Result<&'static str> {
+        let source = self
+            .active_key_source_label()
+            .ok_or_else(|| anyhow!("No TMDB API key configured"))?;
+        self.request_json("/configuration", &[]).await?;
+        Ok(source)
+    }
+
+    pub async fn discover_charts(&self) -> Result<DiscoverCharts> {
+        let lang = [("language", LANGUAGE.to_string())];
+        let streaming_params = [
+            ("language", LANGUAGE.to_string()),
+            ("sort_by", "popularity.desc".to_string()),
+            ("with_release_type", "4".to_string()),
+            ("vote_count.gte", "50".to_string()),
+        ];
+
+        let (airing, theaters, streaming, trending, upcoming) = tokio::join!(
+            self.request_json("/tv/on_the_air", &lang),
+            self.request_json("/movie/now_playing", &lang),
+            self.request_json("/discover/movie", &streaming_params),
+            self.request_json("/trending/all/week", &lang),
+            self.request_json("/movie/upcoming", &lang),
+        );
+
+        let mut first_err: Option<anyhow::Error> = None;
+        let mut take_results = |res: Result<Value>, default_tv: Option<bool>| -> Vec<DiscoverChartEntry> {
+            match res {
+                Ok(val) => serde_json::from_value::<DiscoverChartResponse>(val)
+                    .map(|r| {
+                        r.results
+                            .into_iter()
+                            .filter_map(|mut e| {
+                                if e.media_type == "person" {
+                                    return None;
+                                }
+                                if e.media_type.is_empty() {
+                                    if let Some(is_tv) = default_tv {
+                                        e.media_type = if is_tv { "tv" } else { "movie" }.into();
+                                    }
+                                }
+                                Some(e)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                    Vec::new()
+                }
+            }
+        };
+
+        let airing_tv = take_results(airing, Some(true));
+        let in_theaters = take_results(theaters, Some(false));
+        let streaming_movies = take_results(streaming, Some(false));
+        let trending_week = take_results(trending, None);
+        let coming_soon = take_results(upcoming, Some(false));
+
+        if airing_tv.is_empty()
+            && in_theaters.is_empty()
+            && streaming_movies.is_empty()
+            && trending_week.is_empty()
+            && coming_soon.is_empty()
+        {
+            if let Some(err) = first_err {
+                return Err(err);
+            }
+        }
+
+        Ok(DiscoverCharts {
+            airing_tv,
+            streaming_movies,
+            in_theaters,
+            trending_week,
+            coming_soon,
+        })
+    }
+
     pub fn get_cache_snapshot(&self) -> Result<TMDBCache> {
         self.cache.get_cache_snapshot()
     }
@@ -244,14 +339,21 @@ impl TMDBAPI {
     }
 
     async fn request_json(&self, endpoint: &str, params: &[(&str, String)]) -> Result<Value> {
-        let key = self.effective_api_key()?;
+        let key = self.effective_api_key()?.trim().to_string();
         let url = format!("{BASE_URL}{endpoint}");
         let mut query = Vec::with_capacity(params.len() + 1);
-        query.push(("api_key", key));
+        let is_bearer = key.starts_with("eyJ") && key.len() > 60;
+        if !is_bearer {
+            query.push(("api_key", key.clone()));
+        }
         for (name, value) in params {
             query.push((*name, value.clone()));
         }
-        let resp = self.http.get(url).query(&query).send().await?;
+        let mut req = self.http.get(url).query(&query);
+        if is_bearer {
+            req = req.bearer_auth(&key);
+        }
+        let resp = req.send().await?;
         let status = resp.status();
         let body = resp.bytes().await?;
         if status != StatusCode::OK {
@@ -294,6 +396,80 @@ where
     D: serde::Deserializer<'de>,
 {
     Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DiscoverCharts {
+    pub airing_tv: Vec<DiscoverChartEntry>,
+    pub streaming_movies: Vec<DiscoverChartEntry>,
+    pub in_theaters: Vec<DiscoverChartEntry>,
+    pub trending_week: Vec<DiscoverChartEntry>,
+    pub coming_soon: Vec<DiscoverChartEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DiscoverChartResponse {
+    #[serde(default)]
+    pub results: Vec<DiscoverChartEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DiscoverChartEntry {
+    #[serde(default)]
+    pub id: i32,
+    #[serde(default, deserialize_with = "null_string")]
+    pub media_type: String,
+    #[serde(default, deserialize_with = "null_string")]
+    pub title: String,
+    #[serde(default, deserialize_with = "null_string")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_string")]
+    pub overview: String,
+    #[serde(default, deserialize_with = "null_string")]
+    pub poster_path: String,
+    #[serde(default, deserialize_with = "null_string")]
+    pub backdrop_path: String,
+    #[serde(default, deserialize_with = "null_string")]
+    pub release_date: String,
+    #[serde(default, deserialize_with = "null_string")]
+    pub first_air_date: String,
+    #[serde(default)]
+    pub vote_average: f64,
+    #[serde(default)]
+    pub vote_count: i32,
+    #[serde(default)]
+    pub genre_ids: Vec<i32>,
+}
+
+impl DiscoverChartEntry {
+    pub fn is_tv(&self) -> bool {
+        self.media_type == "tv" || (self.title.is_empty() && !self.name.is_empty())
+    }
+
+    pub fn display_title(&self) -> &str {
+        if !self.title.is_empty() {
+            &self.title
+        } else {
+            &self.name
+        }
+    }
+
+    pub fn release_year(&self) -> &str {
+        let date = if !self.release_date.is_empty() {
+            &self.release_date
+        } else {
+            &self.first_air_date
+        };
+        date.get(..4).unwrap_or("")
+    }
+
+    pub fn raw_date(&self) -> &str {
+        if !self.release_date.is_empty() {
+            &self.release_date
+        } else {
+            &self.first_air_date
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -613,6 +789,8 @@ pub struct MovieSearchResult {
     pub release_date: String,
     #[serde(default)]
     pub vote_average: f64,
+    #[serde(default)]
+    pub genre_ids: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -645,6 +823,8 @@ pub struct TVSearchResult {
     pub first_air_date: String,
     #[serde(default)]
     pub vote_average: f64,
+    #[serde(default)]
+    pub genre_ids: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

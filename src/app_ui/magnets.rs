@@ -277,7 +277,49 @@ fn sort_view(items: &mut [&Torrent], sort_index: i32, descending: bool) {
     });
 }
 
+fn parse_release_tags(title: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    let up = title.to_uppercase();
+    let res = if up.contains("2160P") || up.contains("4K") {
+        "4K"
+    } else if up.contains("1080P") {
+        "1080p"
+    } else if up.contains("720P") {
+        "720p"
+    } else {
+        ""
+    };
+    let hdr = if up.contains("DV") || up.contains("DOLBY.VISION") || up.contains("DOLBY VISION") {
+        "DV"
+    } else if up.contains("HDR10+") || up.contains("HDR10PLUS") {
+        "HDR10+"
+    } else if up.contains("HDR") {
+        "HDR"
+    } else {
+        ""
+    };
+    let codec = if up.contains("REMUX") {
+        "REMUX"
+    } else if up.contains("HEVC") || up.contains("X265") || up.contains("H.265") || up.contains("H265") {
+        "HEVC"
+    } else if up.contains("X264") || up.contains("H.264") || up.contains("H264") {
+        "H.264"
+    } else {
+        ""
+    };
+    let audio = if up.contains("ATMOS") {
+        "Atmos"
+    } else if up.contains("TRUEHD") {
+        "TrueHD"
+    } else if up.contains("DTS-HD") || up.contains("DTS.HD") {
+        "DTS-HD"
+    } else {
+        ""
+    };
+    (res, hdr, codec, audio)
+}
+
 fn torrent_to_item(t: &Torrent) -> MagnetItem {
+    let (tag_res, tag_hdr, tag_codec, tag_audio) = parse_release_tags(&t.name);
     MagnetItem {
         title: t.name.clone().into(),
         source: t.provider.clone().into(),
@@ -285,6 +327,10 @@ fn torrent_to_item(t: &Torrent) -> MagnetItem {
         seeders: format_number(t.seeders).into(),
         peers: format_number(t.peers).into(),
         magnet_link: t.magnet_link.clone().into(),
+        tag_res: tag_res.into(),
+        tag_hdr: tag_hdr.into(),
+        tag_codec: tag_codec.into(),
+        tag_audio: tag_audio.into(),
     }
 }
 
@@ -329,5 +375,17 @@ mod tests {
     fn empty_filters_pass_everything() {
         let filters = Filters { chips: vec![] };
         assert!(matches_filters("anything", &filters));
+    }
+
+    #[test]
+    fn release_tags_parsed_from_title() {
+        assert_eq!(
+            parse_release_tags("Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.HDR.DV.TrueHD.7.1.Atmos"),
+            ("4K", "DV", "REMUX", "Atmos")
+        );
+        assert_eq!(
+            parse_release_tags("Movie.2024.1080p.WEB-DL.x265.HDR10Plus"),
+            ("1080p", "HDR10+", "HEVC", "")
+        );
     }
 }

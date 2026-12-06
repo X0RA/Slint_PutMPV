@@ -1,46 +1,48 @@
 import { Theme } from "../../theme.slint";
+import { Icon } from "../icons.slint";
 import { ButtonChip } from "../primitives.slint";
 
 component UpdateCommandRow inherits HorizontalLayout {
     in property <string> command;
     callback copy_command();
 
-    spacing: 10px;
+    spacing: 8px;
     alignment: stretch;
-
-    VerticalLayout {
-        alignment: center;
-        ButtonChip {
-            icon_name: "copy";
-            clicked => { root.copy_command(); }
-        }
-    }
 
     Rectangle {
         horizontal-stretch: 1;
         height: text-layout.preferred-height;
         border-radius: 8px;
         border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.surface_hi;
+        border-color: Theme.border_hi;
+        background: Theme.bg;
 
         text-layout := HorizontalLayout {
             width: parent.width;
-            padding-left: 14px;
-            padding-right: 14px;
-            padding-top: 8px;
-            padding-bottom: 8px;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 9px;
+            padding-bottom: 9px;
 
             Text {
                 horizontal-stretch: 1;
                 text: root.command;
                 color: Theme.text;
-                font-size: 11.5px;
+                font-size: 12px;
                 font-family: Theme.mono_font;
                 wrap: word-wrap;
                 horizontal-alignment: left;
                 vertical-alignment: center;
             }
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        ButtonChip {
+            height: 34px;
+            icon_name: "copy";
+            clicked => { root.copy_command(); }
         }
     }
 }
@@ -86,38 +88,35 @@ export component UpdateSettingsPanel inherits VerticalLayout {
 
     version-card := Rectangle {
         height: card-layout.preferred-height;
-        border-radius: 10px;
+        border-radius: 12px;
         border-width: 1px;
         border-color: Theme.border;
-        background: Theme.surface;
+        background: Theme.panel;
         clip: true;
 
         card-layout := VerticalLayout {
             width: parent.width;
             spacing: 0px;
 
-            current-inner := HorizontalLayout {
-                padding-left: 24px;
-                padding-right: 24px;
-                padding-top: 22px;
+            // Side-by-side Installed -> Latest version row matching mockup settings.js
+            HorizontalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-top: 20px;
                 padding-bottom: 20px;
                 spacing: 24px;
-                alignment: start;
 
                 VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 6px;
-                    alignment: start;
-
+                    spacing: 4px;
+                    alignment: center;
                     Text {
-                        text: "Installed version";
+                        height: 20px;
+                        text: "Installed";
                         color: Theme.text_mute;
-                        font-size: 10.5px;
-                        font-weight: 600;
-                        letter-spacing: 1px;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
                         font-family: Theme.ui_font;
                     }
-
                     Text {
                         text: root.current_version;
                         color: Theme.text;
@@ -126,73 +125,44 @@ export component UpdateSettingsPanel inherits VerticalLayout {
                         font-family: Theme.mono_font;
                     }
                 }
-            }
 
-            if (root.latest_version != "") : Rectangle {
-                width: parent.width;
-                height: 1px;
-                background: Theme.border;
-            }
+                if (root.latest_version != "") : VerticalLayout {
+                    alignment: center;
+                    Icon { name: "arrow-right"; icon_size: 16px; tint: Theme.text_faint; }
+                }
 
-            if (root.latest_version != "") : latest-inner := HorizontalLayout {
-                padding-left: 24px;
-                padding-right: 24px;
-                padding-top: 18px;
-                padding-bottom: 16px;
-                spacing: 24px;
-                alignment: start;
+                if (root.latest_version != "") : VerticalLayout {
+                    spacing: 4px;
+                    alignment: center;
 
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 6px;
-                    alignment: start;
-
-                    Text {
-                        text: "Latest release";
-                        color: Theme.text_mute;
-                        font-size: 10.5px;
-                        font-weight: 600;
-                        letter-spacing: 1px;
-                        font-family: Theme.ui_font;
-                    }
-
-                    version-row := HorizontalLayout {
-                        spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 8px;
                         alignment: start;
 
                         Text {
-                            text: root.latest_version;
-                            color: root.update_available ? Theme.warning : Theme.success;
-                            font-size: 18px;
-                            font-weight: 700;
-                            font-family: Theme.mono_font;
+                            text: "Latest";
+                            color: Theme.text_mute;
+                            font-size: 11.5px;
                             vertical-alignment: center;
+                            font-family: Theme.ui_font;
                         }
 
                         status-badge := Rectangle {
-                            height: 28px;
-                            border-radius: 6px;
-                            background: root.update_available ? #fbbf2418 : #86efac18;
+                            height: 20px;
+                            border-radius: 10px;
+                            background: root.update_available ? #fbbf241f : #4ade801f;
                             width: badge-inner.preferred-width;
 
                             badge-inner := HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 7px;
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                height: parent.height;
                                 alignment: center;
-
-                                Rectangle {
-                                    y: (parent.height - self.height) / 2;
-                                    width: 6px;
-                                    height: 6px;
-                                    border-radius: 3px;
-                                    background: root.update_available ? Theme.warning : Theme.success;
-                                }
 
                                 Text {
                                     text: root.update_available ? "Update available" : "Up to date";
-                                    color: root.update_available ? Theme.warning : Theme.success;
-                                    font-size: 11px;
+                                    color: root.update_available ? Theme.warning : Theme.success_text;
+                                    font-size: 10.5px;
                                     font-weight: 600;
                                     font-family: Theme.ui_font;
                                     vertical-alignment: center;
@@ -200,36 +170,40 @@ export component UpdateSettingsPanel inherits VerticalLayout {
                             }
                         }
                     }
-                }
-            }
 
-            Rectangle {
-                width: parent.width;
-                height: 1px;
-                background: Theme.border;
-            }
-
-            actions-inner := HorizontalLayout {
-                padding-left: 24px;
-                padding-right: 24px;
-                padding-top: 14px;
-                padding-bottom: 14px;
-                spacing: 12px;
-                alignment: start;
-
-                ButtonChip {
-                    label: root.busy ? "Checking..." : "Check for updates";
-                    icon_name: "refresh";
-                    enabled: !root.busy;
-                    clicked => { root.check_updates(); }
+                    Text {
+                        text: root.latest_version;
+                        color: root.update_available ? Theme.warning : Theme.success_text;
+                        font-size: 22px;
+                        font-weight: 700;
+                        font-family: Theme.mono_font;
+                    }
                 }
 
-                if (root.install_supported) : ButtonChip {
-                    label: root.action_label;
-                    icon_name: "download";
-                    primary: true;
-                    enabled: root.action_enabled && !root.busy;
-                    clicked => { root.install_update(); }
+                Rectangle { horizontal-stretch: 1; }
+
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        ButtonChip {
+                            height: 34px;
+                            label: root.busy ? "Checking…" : "Check for updates";
+                            icon_name: "refresh";
+                            enabled: !root.busy;
+                            clicked => { root.check_updates(); }
+                        }
+
+                        if (root.install_supported) : ButtonChip {
+                            height: 34px;
+                            label: root.action_label;
+                            icon_name: "download";
+                            primary: true;
+                            enabled: root.action_enabled && !root.busy;
+                            clicked => { root.install_update(); }
+                        }
+                    }
                 }
             }
         }
@@ -237,42 +211,31 @@ export component UpdateSettingsPanel inherits VerticalLayout {
 
     if (root.update_commands.length > 0) : Rectangle {
         height: instructions-layout.preferred-height;
-        border-radius: 8px;
+        border-radius: 12px;
         border-width: 1px;
-        border-color: #a78bfa33;
-        background: #a78bfa10;
+        border-color: Theme.border;
+        background: Theme.panel;
 
         instructions-layout := VerticalLayout {
             width: parent.width;
-            padding-left: 16px;
-            padding-right: 16px;
-            padding-top: 14px;
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: 16px;
             padding-bottom: 16px;
             spacing: 10px;
 
             Text {
-                text: "Version " + root.latest_version + " is available. Update with:";
-                color: Theme.accent_hi;
-                font-size: 12px;
-                font-weight: 600;
+                text: "Or update from the terminal:";
+                color: Theme.text_dim;
+                font-size: 12.5px;
+                font-weight: 500;
                 font-family: Theme.ui_font;
                 wrap: word-wrap;
             }
 
-            for cmd[index] in root.update_commands : command-group := VerticalLayout {
-                spacing: 8px;
-
-                if (index > 0) : Text {
-                    text: "or";
-                    color: Theme.text_mute;
-                    font-size: 11px;
-                    font-family: Theme.ui_font;
-                }
-
-                UpdateCommandRow {
-                    command: cmd;
-                    copy_command => { root.copy_update_command(cmd); }
-                }
+            for cmd[index] in root.update_commands : UpdateCommandRow {
+                command: cmd;
+                copy_command => { root.copy_update_command(cmd); }
             }
         }
     }

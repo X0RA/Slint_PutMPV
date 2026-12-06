@@ -114,7 +114,7 @@ export component PlayerProgress inherits Rectangle {
         x: 0px;
         y: 12px;
         text: root.scrubbing ? root.preview_label : root.position_label;
-        color: root.scrubbing ? #c8c8d0 : #5a5a5a;
+        color: root.scrubbing ? Theme.text : #c9ccd4;
         font-size: 11px;
         font-family: Theme.mono_font;
     }
@@ -123,7 +123,7 @@ export component PlayerProgress inherits Rectangle {
         x: parent.width - self.width;
         y: 12px;
         text: root.duration_label;
-        color: #5a5a5a;
+        color: #c9ccd4;
         font-size: 11px;
         font-family: Theme.mono_font;
     }

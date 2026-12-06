@@ -19,21 +19,22 @@ component SkipActionButton inherits FocusScope {
     Rectangle {
         width: parent.width;
         height: parent.height;
-        border-radius: 6px;
+        border-radius: 9px;
         border-width: root.has-focus ? 2px : 1px;
-        border-color: root.has-focus ? Theme.accent_hi : #ffffff70;
-        background: touch.pressed ? #45454ff2 : touch.has-hover ? #303038f2 : #17171ee6;
+        border-color: root.has-focus ? Theme.accent_hi : (touch.has-hover ? Theme.accent_border : #ffffff48);
+        background: touch.pressed ? #2a2444f2 : touch.has-hover ? #1d1b29ee : #0c0c10cc;
         Text {
             width: parent.width; height: parent.height;
             text: root.label;
-            color: #ffffff;
+            color: Theme.text;
             font-family: Theme.ui_font;
-            font-size: 14px;
+            font-size: 13.5px;
             font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
         touch := TouchArea {
+            mouse-cursor: pointer;
             clicked => { root.focus(); root.clicked(); }
         }
     }

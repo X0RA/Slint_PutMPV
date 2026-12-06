@@ -1,110 +1,103 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { ButtonChip } from "../components/primitives.slint";
+import { ButtonChip, IconButton } from "../components/primitives.slint";
 import { LoadingSpinner } from "../components/loading-spinner.slint";
 import { Icon } from "../components/icons.slint";
 import { RatingBadges } from "../components/rating-badges.slint";
 import { TvSeasonTab, TvEpisodeRow, TvCreatorChip, TvHeroBadge, TvEpisodeCredit, TvDetailItem } from "../types.slint";
 
-/// Genre/status pill in the hero — thin outline style.
+/// Genre/status pill in the hero — frosted outline style.
 component HeroPill inherits Rectangle {
     in property <TvHeroBadge> badge;
-    border-radius: 12px;
+    height: 26px;
+    width: pill-t.preferred-width + 22px;
+    border-radius: 13px;
     border-width: 1px;
-    border-color: badge.style == 1 ? Theme.accent : Theme.border;
-    background: badge.style == 1 ? Theme.accent_soft : transparent;
+    border-color: badge.style == 1 ? Theme.accent_border : #ffffff1f;
+    background: badge.style == 1 ? Theme.accent_soft : #ffffff0b;
 
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        padding-top: 6px;
-        padding-bottom: 6px;
-
-        Text {
-            text: root.badge.text;
-            color: badge.style == 1 ? Theme.accent_hi : Theme.text_dim;
-            font-size: 12px;
-            font-weight: 500;
-            font-family: Theme.ui_font;
-        }
+    pill-t := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.badge.text;
+        color: badge.style == 1 ? Theme.accent_hi : #dcdce4;
+        font-size: 11.5px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-family: Theme.ui_font;
     }
 }
 
-/// Paired column: two stacked label/value items share one equal-width column slot.
-component DetailColumn inherits Rectangle {
-    in property <string> label1;
-    in property <string> value1;
-    in property <string> label2;
-    in property <string> value2;
+/// Single label/value cell inside the dynamic series details grid.
+component DetailCell inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
     horizontal-stretch: 1;
-    min-width: 0;
+    min-width: 0px;
+    height: 36px;
     background: transparent;
 
     VerticalLayout {
-        spacing: 12px;
-        alignment: start;
-
-        VerticalLayout {
-            spacing: 3px;
-            Text { text: root.label1; color: Theme.text_mute; font-size: 11px; font-weight: 500; overflow: elide; horizontal-alignment: center; font-family: Theme.ui_font; }
-            Text { text: root.value1; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; horizontal-alignment: center; font-family: Theme.ui_font; }
-        }
-
-        if root.label2 != "" : VerticalLayout {
-            spacing: 3px;
-            Text { text: root.label2; color: Theme.text_mute; font-size: 11px; font-weight: 500; overflow: elide; horizontal-alignment: center; font-family: Theme.ui_font; }
-            Text { text: root.value2; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; horizontal-alignment: center; font-family: Theme.ui_font; }
-        }
+        width: parent.width;
+        height: parent.height;
+        spacing: 3px;
+        alignment: center;
+        Text { text: root.label; color: Theme.text_mute; font-size: 10.5px; font-weight: 600; letter-spacing: 0.6px; overflow: elide; font-family: Theme.ui_font; }
+        Text { text: root.value; color: Theme.text; font-size: 13px; font-weight: 500; overflow: elide; font-family: Theme.ui_font; }
     }
 }
 
-/// Guest / crew portrait chip on an episode card.
+/// Guest / crew portrait chip inside an expanded episode drawer.
 component EpisodeCreditCard inherits Rectangle {
     in property <TvEpisodeCredit> credit;
-    width: 64px;
-    height: 116px;
+    width: 68px;
+    height: 112px;
     background: transparent;
     clip: true;
 
     VerticalLayout {
         spacing: 4px;
-        alignment: center;
+        alignment: start;
         width: parent.width;
         height: parent.height;
 
-        Rectangle {
-            width: 56px;
-            height: 72px;
-            border-radius: 7px;
-            clip: true;
-            background: Theme.surface_higher;
-            border-width: 1px;
-            border-color: Theme.border;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 54px;
+                height: 68px;
+                border-radius: 7px;
+                clip: true;
+                background: Theme.surface_higher;
+                border-width: 1px;
+                border-color: Theme.border;
 
-            if credit.photo.width > 0 : Image {
-                width: parent.width;
-                height: parent.height;
-                source: credit.photo;
-                image-fit: cover;
-            }
+                if credit.photo.width > 0 : Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: credit.photo;
+                    image-fit: cover;
+                }
 
-            if credit.photo.width == 0 : Text {
-                width: parent.width;
-                height: parent.height;
-                text: "?";
-                color: Theme.text_mute;
-                font-size: 15px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                font-family: Theme.ui_font;
+                if credit.photo.width == 0 : Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "?";
+                    color: Theme.text_mute;
+                    font-size: 14px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    font-family: Theme.ui_font;
+                }
             }
         }
 
         Text {
             text: credit.name;
             color: Theme.text;
-            font-size: 10px;
+            font-size: 10.5px;
             font-weight: 600;
             width: parent.width;
             overflow: elide;
@@ -115,7 +108,7 @@ component EpisodeCreditCard inherits Rectangle {
         Text {
             text: credit.role;
             color: Theme.text_mute;
-            font-size: 9px;
+            font-size: 9.5px;
             width: parent.width;
             overflow: elide;
             horizontal-alignment: center;
@@ -129,6 +122,7 @@ export component TvShowPage inherits Rectangle {
 
     in property <bool> movie_mode: false;
     in property <bool> watched: false;
+    in property <bool> in_progress: false;
     in property <bool> poster_loading: false;
     in property <string> play_label: "Play";
     in property <string> title;
@@ -152,6 +146,7 @@ export component TvShowPage inherits Rectangle {
     in property <string> season_block_overview;
     in property <image> season_block_poster;
     in property <[TvEpisodeRow]> episodes;
+    in-out property <int> expanded_episode_idx: -1;
 
     callback back_clicked();
     callback season_changed(int);
@@ -159,14 +154,10 @@ export component TvShowPage inherits Rectangle {
     callback subtitles_clicked(string);
     callback episode_watch_toggle(string);
 
-    private property <bool> compact: root.width < 760px;
-    private property <length> gutter: compact ? 20px : 48px;
+    private property <bool> compact: root.width < 780px;
+    private property <length> gutter: compact ? 20px : 36px;
     private property <length> content-w: root.width - gutter * 2;
-    private property <length> hero-band-h: compact ? 440px : min(max(root.height * 58 / 100, 460px), 640px);
-    private property <length> hero-col-w: min(root.width - gutter * 2, 820px);
-    private property <length> overview-max-w: min(680px, hero-col-w);
-    private property <length> episode-still-w: compact ? 100px : 128px;
-    private property <length> episode-action-w: compact ? 156px : 236px;
+    private property <length> episode-still-w: compact ? 112px : 146px;
 
     page := ScrollView {
         width: parent.width;
@@ -179,10 +170,10 @@ export component TvShowPage inherits Rectangle {
             spacing: 0px;
             alignment: start;
 
-            // ── Hero ──────────────────────────────────────────────────────────
+            // ── Modernized Hero Band ─────────────────────────────────────────
             Rectangle {
                 width: parent.width;
-                height: hero-band-h;
+                height: max(compact ? 350px : 384px, hero-inner.preferred-height);
                 clip: true;
 
                 if backdrop.width > 0 : Image {
@@ -191,245 +182,379 @@ export component TvShowPage inherits Rectangle {
                     y: 0px;
                     source: root.backdrop;
                     image-fit: cover;
+                    opacity: 0.42;
                 }
 
                 if backdrop.width == 0 : Rectangle {
                     width: parent.width;
                     height: parent.height;
-                    background: @linear-gradient(165deg, Theme.surface_higher 0%, #050508 100%);
+                    background: @linear-gradient(155deg, #1b172c 0%, #101018 55%, Theme.bg 100%);
                     if hero_poster.width > 0 : Image {
                         width: parent.width;
                         height: parent.height;
                         y: 0px;
                         source: root.hero_poster;
                         image-fit: cover;
-                        opacity: 0.35;
+                        opacity: 0.24;
                     }
+                }
+
+                // Ambient glow + directional readability gradient
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: @linear-gradient(90deg, #0b0b0ff0 0%, #0b0b0fd0 40%, #0b0b0f75 78%, #0b0b0f95 100%);
+                }
+
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: @linear-gradient(180deg, #0b0b0f18 0%, #0b0b0f00 58%, Theme.bg 100%);
                 }
 
                 if root.poster_loading && root.backdrop.width == 0 && root.hero_poster.width == 0 : LoadingSpinner {
                     x: parent.width - self.width - gutter;
-                    y: 40px;
+                    y: 28px;
+                    width: 18px;
+                    height: 18px;
                 }
 
-                // Left-side darkness so text is legible against any backdrop
-                Rectangle {
+                hero-inner := VerticalLayout {
                     width: parent.width;
-                    height: parent.height;
-                    background: @linear-gradient(90deg, #07070de8 0%, #07070dc0 30%, #07070d60 65%, #07070d00 100%);
-                }
-
-                // Bottom vignette blending into page bg
-                Rectangle {
-                    width: parent.width;
-                    height: parent.height;
-                    background: @linear-gradient(180deg, #00000000 0%, #00000030 50%, Theme.bg 100%);
-                }
-
-                VerticalLayout {
-                    width: parent.width;
-                    height: parent.height;
                     padding-left: gutter;
                     padding-right: gutter;
-                    padding-bottom: compact ? 32px : 56px;
-                    padding-top: 0px;
-                    alignment: end;
+                    padding-top: 22px;
+                    padding-bottom: 32px;
+                    spacing: 20px;
+                    alignment: start;
 
-                    VerticalLayout {
-                        spacing: compact ? 10px : 14px;
-                        width: min(hero-col-w, parent.width);
+                    // Back button
+                    HorizontalLayout {
                         alignment: start;
 
-                        // Back button
-                        Rectangle {
-                            width: 120px;
-                            height: 22px;
-                            background: transparent;
+                        back-btn := Rectangle {
+                            height: 26px;
+                            width: back-row.preferred-width;
+                            border-radius: 6px;
+                            background: back-t.has-hover ? #ffffff0e : transparent;
 
-                            Icon {
-                                x: 0px;
-                                y: (parent.height - self.height) / 2 + 1px;
-                                name: "arrow-left";
-                                icon_size: 11px;
-                                tint: Theme.accent_hi;
-                            }
-
-                            Text {
-                                x: 17px;
-                                y: (parent.height - self.height) / 2;
-                                text: "Back to Media";
-                                color: Theme.accent_hi;
-                                font-size: 12.5px;
-                                font-weight: 600;
-                                font-family: Theme.ui_font;
-                            }
-
-                            TouchArea {
-                                clicked => { root.back_clicked(); }
-                            }
-                        }
-
-                        // Title
-                        Text {
-                            text: root.title;
-                            color: Theme.text;
-                            font-size: compact ? 28px : 40px;
-                            font-weight: 800;
-                            letter-spacing: -0.8px;
-                            wrap: word-wrap;
-                            font-family: Theme.ui_font;
-                        }
-
-                        if tagline != "" : Text {
-                            text: root.tagline;
-                            color: Theme.accent;
-                            font-size: compact ? 14px : 15px;
-                            font-weight: 500;
-                            wrap: word-wrap;
-                            font-family: Theme.ui_font;
-                        }
-
-                        // Meta row: TMDB / IMDb ratings · years · stats
-                        HorizontalLayout {
-                            spacing: 6px;
-                            alignment: start;
-
-                            if root.tmdb_rating != "" || root.imdb_rating != "" : hero-ratings := RatingBadges {
-                                tmdb: root.tmdb_rating;
-                                imdb: root.imdb_rating;
-                                font_size: compact ? 13px : 14px;
-                                value_weight: 700;
-                            }
-
-                            if years_label != "" : Text {
-                                text: (root.tmdb_rating != "" || root.imdb_rating != "" ? "  ·  " : "") + root.years_label;
-                                vertical-alignment: center;
-                                color: Theme.text_dim;
-                                font-size: compact ? 13px : 14px;
-                                font-weight: 500;
-                                font-family: Theme.ui_font;
-                            }
-
-                            if stats_line != "" : Text {
-                                text: (root.tmdb_rating != "" || root.imdb_rating != "" || root.years_label != "" ? "  ·  " : "") + root.stats_line;
-                                vertical-alignment: center;
-                                color: Theme.text_dim;
-                                font-size: compact ? 13px : 14px;
-                                font-weight: 500;
-                                font-family: Theme.ui_font;
-                            }
-                            if root.movie_mode : watched-toggle := Rectangle {
-                                width: 28px;
-                                height: 28px;
-                                border-radius: 14px;
-                                border-width: 1px;
-                                border-color: root.watched ? Theme.accent_hi : Theme.border_hi;
-                                background: root.watched ? Theme.accent : (watched-touch.has-hover ? Theme.surface_higher : #ffffff0a);
-                                accessible-role: checkbox;
-                                accessible-label: root.watched ? "Mark unwatched" : "Mark watched";
-                                accessible-checked: root.watched;
-                                accessible-action-default => { root.episode_watch_toggle(root.first_file_id); }
-                                Icon {
-                                    x: 6px; y: 6px;
-                                    name: "check"; icon_size: 16px;
-                                    tint: root.watched ? Theme.text : Theme.text_mute;
-                                }
-                                watched-touch := TouchArea {
-                                    clicked => { root.episode_watch_toggle(root.first_file_id); }
-                                }
-                            }
-                        }
-
-                        // Overview
-                        if overview != "" : Text {
-                            width: min(overview-max-w, parent.width);
-                            text: root.overview;
-                            color: Theme.text_dim;
-                            font-size: compact ? 13.5px : 14.5px;
-                            wrap: word-wrap;
-                            font-family: Theme.ui_font;
-                        }
-
-                        // Genre / status badges
-                        if has_hero_badges : HorizontalLayout {
-                            spacing: 8px;
-                            width: parent.width;
-                            alignment: start;
-
-                            for tag in root.hero_badges: HeroPill {
-                                badge: tag;
-                            }
-                        }
-
-                        // Play button
-                        if first_file_id != "" : Rectangle {
-                            width: root.movie_mode ? 180px : 96px;
-                            height: 40px;
-                            border-radius: 8px;
-                            background: Theme.text;
-
-                            HorizontalLayout {
-                                alignment: center;
-                                spacing: 7px;
-                                width: parent.width;
+                            back-row := HorizontalLayout {
+                                padding-right: 8px;
+                                spacing: 6px;
                                 height: parent.height;
 
-                                Icon {
-                                    name: "play";
-                                    icon_size: 13px;
-                                    tint: Theme.bg;
-                                    y: (parent.height - self.height) / 2;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Icon { name: "arrow-left"; icon_size: 12px; tint: Theme.accent_hi; }
                                 }
 
                                 Text {
-                                    text: root.play_label;
-                                    color: Theme.bg;
-                                    font-size: 14px;
-                                    font-weight: 700;
-                                    font-family: Theme.ui_font;
-                                    height: parent.height;
+                                    text: "Back to Media";
+                                    color: Theme.accent_hi;
+                                    font-size: 12.5px;
+                                    font-weight: 500;
                                     vertical-alignment: center;
+                                    font-family: Theme.ui_font;
                                 }
                             }
 
-                            TouchArea {
-                                clicked => { root.play_episode(root.first_file_id); }
+                            back-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.back_clicked(); }
+                            }
+                        }
+                    }
+
+                    // Poster + Details side-by-side (matches mockup movie.js & show.js)
+                    HorizontalLayout {
+                        spacing: compact ? 20px : 32px;
+                        alignment: start;
+
+                        if !root.compact : Rectangle {
+                            width: 184px;
+                            height: 272px;
+                            vertical-stretch: 0;
+                            border-radius: 12px;
+                            border-width: 1px;
+                            border-color: #ffffff20;
+                            background: @linear-gradient(160deg, #211c32 0%, #101018 100%);
+                            clip: true;
+
+                            if root.hero_poster.width > 0 : Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: root.hero_poster;
+                                image-fit: cover;
+                            }
+
+                            if root.hero_poster.width == 0 : VerticalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                padding: 14px;
+                                alignment: end;
+
+                                Text {
+                                    text: root.title;
+                                    color: Theme.accent_text;
+                                    font-size: 20px;
+                                    font-weight: 800;
+                                    wrap: word-wrap;
+                                    font-family: Theme.ui_font;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 11px;
+                            alignment: start;
+
+                            // Title
+                            Text {
+                                text: root.title;
+                                color: Theme.text;
+                                font-size: compact ? 30px : 44px;
+                                font-weight: 800;
+                                letter-spacing: -0.9px;
+                                wrap: word-wrap;
+                                font-family: Theme.ui_font;
+                            }
+
+                            if tagline != "" : Text {
+                                text: root.tagline;
+                                color: Theme.accent_hi;
+                                font-size: 14.5px;
+                                font-weight: 500;
+                                wrap: word-wrap;
+                                font-family: Theme.ui_font;
+                            }
+
+                            // Meta row: ratings · years · stats · watched toggle
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                if root.tmdb_rating != "" || root.imdb_rating != "" : RatingBadges {
+                                    tmdb: root.tmdb_rating;
+                                    imdb: root.imdb_rating;
+                                    font_size: 13.5px;
+                                    value_weight: 700;
+                                }
+
+                                if years_label != "" : Text {
+                                    text: (root.tmdb_rating != "" || root.imdb_rating != "" ? "·  " : "") + root.years_label;
+                                    vertical-alignment: center;
+                                    color: #d0d0dc;
+                                    font-size: 13.5px;
+                                    font-weight: 500;
+                                    font-family: Theme.ui_font;
+                                }
+
+                                if stats_line != "" : Text {
+                                    text: (root.tmdb_rating != "" || root.imdb_rating != "" || root.years_label != "" ? "·  " : "") + root.stats_line;
+                                    vertical-alignment: center;
+                                    color: #d0d0dc;
+                                    font-size: 13.5px;
+                                    font-weight: 500;
+                                    font-family: Theme.ui_font;
+                                }
+
+                                if root.movie_mode : VerticalLayout {
+                                    alignment: center;
+                                    watched-toggle := Rectangle {
+                                        width: 26px;
+                                        height: 26px;
+                                        border-radius: 13px;
+                                        border-width: 1px;
+                                        border-color: root.watched ? Theme.accent : #ffffff38;
+                                        background: root.watched ? Theme.accent : (watched-touch.has-hover ? #ffffff18 : #ffffff08);
+                                        accessible-role: checkbox;
+                                        accessible-label: root.watched ? "Mark unwatched" : "Mark watched";
+                                        accessible-checked: root.watched;
+                                        accessible-action-default => { root.episode_watch_toggle(root.first_file_id); }
+
+                                        Icon {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            name: "check";
+                                            icon_size: 13px;
+                                            tint: root.watched ? Theme.bg : Theme.text_dim;
+                                        }
+
+                                        watched-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.episode_watch_toggle(root.first_file_id); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Overview
+                            if overview != "" : Text {
+                                max-width: 680px;
+                                text: root.overview;
+                                color: #ceceda;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                                font-family: Theme.ui_font;
+                            }
+
+                            // Genre / status badges
+                            if has_hero_badges : HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+
+                                for tag in root.hero_badges: HeroPill {
+                                    badge: tag;
+                                }
+                            }
+
+                            // Action buttons row
+                            if first_file_id != "" : HorizontalLayout {
+                                padding-top: 6px;
+                                spacing: 10px;
+                                alignment: start;
+
+                                play-btn := Rectangle {
+                                    width: play-btn-row.preferred-width;
+                                    height: 42px;
+                                    border-radius: 10px;
+                                    background: play-btn-t.has-hover ? Theme.accent_hi : Theme.accent;
+
+                                    play-btn-row := HorizontalLayout {
+                                        padding-left: 18px;
+                                        padding-right: 20px;
+                                        spacing: 8px;
+                                        height: parent.height;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Icon { name: "play"; icon_size: 14px; tint: Theme.bg; }
+                                        }
+
+                                        Text {
+                                            text: root.play_label;
+                                            color: Theme.bg;
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+                                    }
+
+                                    play-btn-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.play_episode(root.first_file_id); }
+                                    }
+                                }
+
+                                if root.movie_mode && root.in_progress : Rectangle {
+                                    width: pfs-row.preferred-width;
+                                    height: 42px;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: pfs-t.has-hover ? #ffffff30 : #ffffff1a;
+                                    background: pfs-t.has-hover ? #ffffff18 : #ffffff0e;
+
+                                    pfs-row := HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 16px;
+                                        height: parent.height;
+
+                                        Text {
+                                            text: "Play from start";
+                                            color: Theme.text;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+                                    }
+
+                                    pfs-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.play_episode(root.first_file_id); }
+                                    }
+                                }
+
+                                if root.movie_mode : Rectangle {
+                                    width: mw-row.preferred-width;
+                                    height: 42px;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: mw-t.has-hover ? #ffffff30 : #ffffff1a;
+                                    background: mw-t.has-hover ? #ffffff18 : #ffffff0e;
+
+                                    mw-row := HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 16px;
+                                        spacing: 7px;
+                                        height: parent.height;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Icon { name: "check"; icon_size: 14px; tint: root.watched ? Theme.success : Theme.text; }
+                                        }
+
+                                        Text {
+                                            text: root.watched ? "Mark unwatched" : "Mark watched";
+                                            color: Theme.text;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+                                    }
+
+                                    mw-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.episode_watch_toggle(root.first_file_id); }
+                                    }
+                                }
                             }
                         }
                     }
                 }
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.border;
+                }
             }
 
-            // ── Series details ────────────────────────────────────────────────
-            if root.series_details_visible : VerticalLayout {
+            // ── Series details card ──────────────────────────────────────────
+            if root.series_details_visible && root.detail_items.length > 0 : VerticalLayout {
+                property <int> detail_cols: max(1, min(root.detail_items.length, content-w >= 860px ? 5 : (content-w >= 640px ? 4 : 3)));
+                property <int> detail_rows: ceil(root.detail_items.length / detail_cols);
                 width: root.width;
-                padding-top: 24px;
-                padding-bottom: 20px;
-                spacing: 14px;
+                padding-left: gutter;
+                padding-right: gutter;
+                padding-top: 22px;
+                padding-bottom: 4px;
 
-                // 6 paired columns centred across the full window width
-                if root.detail_items.length >= 12 : HorizontalLayout {
-                    alignment: center;
-                    HorizontalLayout {
-                        spacing: 0px;
-                        width: content-w;
+                Rectangle {
+                    width: content-w;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.panel;
 
-                        DetailColumn { label1: root.detail_items[0].label; value1: root.detail_items[0].value; label2: root.detail_items[6].label; value2: root.detail_items[6].value; }
-                        DetailColumn { label1: root.detail_items[1].label; value1: root.detail_items[1].value; label2: root.detail_items[7].label; value2: root.detail_items[7].value; }
-                        DetailColumn { label1: root.detail_items[2].label; value1: root.detail_items[2].value; label2: root.detail_items[8].label; value2: root.detail_items[8].value; }
-                        DetailColumn { label1: root.detail_items[3].label; value1: root.detail_items[3].value; label2: root.detail_items[9].label; value2: root.detail_items[9].value; }
-                        DetailColumn { label1: root.detail_items[4].label; value1: root.detail_items[4].value; label2: root.detail_items[10].label; value2: root.detail_items[10].value; }
-                        DetailColumn { label1: root.detail_items[5].label; value1: root.detail_items[5].value; label2: root.detail_items[11].label; value2: root.detail_items[11].value; }
-                    }
-                }
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 14px;
 
-                // Divider
-                HorizontalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: content-w;
-                        height: 1px;
-                        background: Theme.border;
+                        for row_idx in detail_rows : HorizontalLayout {
+                            height: 36px;
+                            spacing: 16px;
+
+                            for col_idx in detail_cols : DetailCell {
+                                property <int> item_idx: row_idx * detail_cols + col_idx;
+                                label: item_idx < root.detail_items.length ? root.detail_items[item_idx].label : "";
+                                value: item_idx < root.detail_items.length ? root.detail_items[item_idx].value : "";
+                            }
+                        }
                     }
                 }
             }
@@ -441,52 +566,155 @@ export component TvShowPage inherits Rectangle {
                 width: parent.width;
                 padding-left: gutter;
                 padding-right: gutter;
-                padding-top: 28px;
+                padding-top: 24px;
                 padding-bottom: 48px;
-                spacing: 18px;
+                spacing: 16px;
 
-                Text {
-                    text: "Seasons & Episodes";
-                    color: Theme.text;
-                    font-size: 20px;
-                    font-weight: 600;
-                    letter-spacing: -0.3px;
-                    font-family: Theme.ui_font;
-                }
+                // Header + constrained horizontally-scrollable season switcher
+                VerticalLayout {
+                    width: content-w;
+                    spacing: 10px;
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
+                    Text {
+                        text: "Seasons & Episodes";
+                        color: Theme.text;
+                        font-size: 19px;
+                        font-weight: 700;
+                        font-family: Theme.ui_font;
+                    }
 
-                    for tab[idx] in root.seasons: ButtonChip {
-                        label: tab.label;
-                        primary: idx == root.selected_season_idx;
-                        clicked => {
-                            root.selected_season_idx = idx;
-                            root.season_changed(idx);
+                    if root.seasons.length > 0 : season-bar := HorizontalLayout {
+                        property <bool> overflows: season-seg.preferred-width > content-w;
+                        width: content-w;
+                        height: 32px;
+                        spacing: 6px;
+                        alignment: start;
+
+                        if season-bar.overflows : Rectangle {
+                            width: 28px;
+                            height: 32px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: sleft-t.has-hover ? Theme.border_hi : Theme.border;
+                            background: sleft-t.has-hover ? Theme.surface_hi : Theme.surface;
+
+                            Icon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                name: "chevron-left";
+                                icon_size: 13px;
+                                tint: season-flick.viewport-x < 0px ? Theme.text : Theme.text_mute;
+                            }
+
+                            sleft-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    season-flick.viewport-x = min(0px, season-flick.viewport-x + 220px);
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 32px;
+                            width: min(season-seg.preferred-width, season-bar.overflows ? content-w - 68px : content-w);
+                            border-radius: 9px;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            background: Theme.surface;
+                            clip: true;
+
+                            season-flick := Flickable {
+                                width: parent.width;
+                                height: parent.height;
+                                viewport-width: max(parent.width, season-seg.preferred-width);
+                                viewport-height: parent.height;
+
+                                season-seg := HorizontalLayout {
+                                    padding: 3px;
+                                    spacing: 2px;
+                                    height: parent.height;
+
+                                    for tab[idx] in root.seasons : Rectangle {
+                                        height: 24px;
+                                        width: stab-t.preferred-width + 20px;
+                                        border-radius: 6px;
+                                        background: idx == root.selected_season_idx ? Theme.surface_higher : (stab-touch.has-hover ? #ffffff08 : transparent);
+
+                                        stab-t := Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: tab.label;
+                                            color: idx == root.selected_season_idx ? Theme.text : Theme.text_dim;
+                                            font-size: 12px;
+                                            font-weight: idx == root.selected_season_idx ? 600 : 500;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+
+                                        stab-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.selected_season_idx = idx;
+                                                root.expanded_episode_idx = -1;
+                                                root.season_changed(idx);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if season-bar.overflows : Rectangle {
+                            width: 28px;
+                            height: 32px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: sright-t.has-hover ? Theme.border_hi : Theme.border;
+                            background: sright-t.has-hover ? Theme.surface_hi : Theme.surface;
+
+                            Icon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                name: "chevron-right";
+                                icon_size: 13px;
+                                tint: season-flick.viewport-x > -(season-flick.viewport-width - season-flick.width) ? Theme.text : Theme.text_mute;
+                            }
+
+                            sright-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    season-flick.viewport-x = max(
+                                        min(0px, season-flick.width - season-flick.viewport-width),
+                                        season-flick.viewport-x - 220px
+                                    );
+                                }
+                            }
                         }
                     }
                 }
 
+                // Season overview card
                 if season_block_title != "" || season_block_meta != "" : Rectangle {
                     width: content-w;
-                    background: Theme.surface;
-                    border-radius: Theme.radius_lg;
+                    background: Theme.panel;
+                    border-radius: 12px;
                     border-width: 1px;
                     border-color: Theme.border;
 
                     HorizontalLayout {
                         padding: 14px;
-                        spacing: 14px;
+                        spacing: 16px;
                         alignment: start;
                         width: parent.width;
 
                         Rectangle {
-                            width: 72px;
-                            height: 108px;
-                            border-radius: 6px;
+                            width: 68px;
+                            height: 100px;
+                            vertical-stretch: 0;
+                            border-radius: 7px;
                             clip: true;
-                            background: Theme.surface_higher;
+                            background: #1a1728;
                             border-width: 1px;
                             border-color: Theme.border;
 
@@ -522,8 +750,8 @@ export component TvShowPage inherits Rectangle {
 
                             if season_block_overview != "" : Text {
                                 text: root.season_block_overview;
-                                color: Theme.text_dim;
-                                font-size: 14px;
+                                color: #c4c4d0;
+                                font-size: 13px;
                                 wrap: word-wrap;
                                 font-family: Theme.ui_font;
                             }
@@ -531,228 +759,357 @@ export component TvShowPage inherits Rectangle {
                     }
                 }
 
-                VerticalLayout {
+                // Unified Episodes Table Card (matches mockup show.js)
+                Rectangle {
                     width: content-w;
-                    spacing: 12px;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.panel;
+                    clip: true;
 
-                    // The page scrolls as one surface (hero, seasons and episodes together), so
-                    // rows keep their place in the layout; what is windowed is the heavy content.
-                    // Rows more than a screen away from the viewport drop their still image and
-                    // guest-star strip (a nested Flickable of portraits). Both sit in fixed-size
-                    // slots, so the page height never changes while scrolling.
-                    for ep[idx] in root.episodes: episode-row := Rectangle {
-                        property <length> page-top: self.absolute-position.y - page.absolute-position.y;
-                        property <bool> near-viewport: self.page-top + self.height > -page.visible-height && self.page-top < page.visible-height * 2;
-
+                    VerticalLayout {
                         width: parent.width;
-                        background: Theme.surface;
-                        border-radius: Theme.radius_lg;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        clip: true;
+                        spacing: 0px;
 
-                        VerticalLayout {
-                            padding: 14px;
-                            spacing: 14px;
+                        for ep[idx] in root.episodes: episode-row := Rectangle {
+                            property <length> page-top: self.absolute-position.y - page.absolute-position.y;
+                            property <bool> near-viewport: self.page-top + self.height > -page.visible-height && self.page-top < page.visible-height * 2;
+                            property <bool> is-open: root.expanded_episode_idx == idx;
+                            property <bool> in-progress: ep.progress > 0.0 && ep.progress < 0.9;
+                            property <bool> is-watched: ep.watched || ep.progress >= 0.9;
+                            property <bool> is-missing: ep.file_id == "";
 
-                            HorizontalLayout {
-                                spacing: 14px;
-                                alignment: start;
-                                width: content-w - 28px;
+                            width: parent.width;
+                            background: self.is-open ? #ffffff05 : transparent;
 
-                                Rectangle {
-                                    width: episode-still-w;
-                                    height: compact ? 56px : 80px;
-                                    vertical-stretch: 0;
-                                    border-radius: 6px;
-                                    clip: true;
-                                    background: Theme.surface_higher;
-                                    border-width: 1px;
-                                    border-color: Theme.border;
+                            VerticalLayout {
+                                width: parent.width;
+                                spacing: 0px;
 
-                                    if ep.still.width > 0 && episode-row.near-viewport : Image {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        source: ep.still;
-                                        image-fit: cover;
-                                    }
-
-                                    if ep.progress > 0.0 && ep.progress < 0.9 : Rectangle {
-                                        x: 6px;
-                                        y: 6px;
-                                        height: 20px;
-                                        width: ep-progress.preferred-width + 14px;
-                                        border-radius: 6px;
-                                        background: #000000cc;
-                                        border-width: 1px;
-                                        border-color: #ffffff22;
-
-                                        ep-progress := Text {
-                                            x: 7px;
-                                            y: (parent.height - self.height) / 2;
-                                            text: Math.round(ep.progress * 100) + "% watched";
-                                            color: #ffffff;
-                                            font-size: 10px;
-                                            font-weight: 700;
-                                            font-family: Theme.ui_font;
-                                        }
-                                    }
+                                if idx > 0 : Rectangle {
+                                    height: 1px;
+                                    background: Theme.divider;
                                 }
 
-                                VerticalLayout {
-                                    width: max(160px, content-w - 28px - episode-still-w - episode-action-w - 28px);
-                                    spacing: 10px;
-                                    alignment: start;
+                                // Primary episode row
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-top: 14px;
+                                    padding-bottom: 14px;
+                                    spacing: 16px;
+                                    opacity: episode-row.is-missing ? 0.65 : 1.0;
 
-                                    HorizontalLayout {
-                                        spacing: 8px;
+                                    // Interactive thumbnail with episode badge, hover play, and progress bar
+                                    thumb := Rectangle {
+                                        width: episode-still-w;
+                                        height: compact ? 64px : 82px;
+                                        vertical-stretch: 0;
+                                        border-radius: 8px;
+                                        clip: true;
+                                        background: #171622;
+                                        border-width: 1px;
+                                        border-color: thumb-touch.has-hover ? Theme.accent_border : Theme.border;
+
+                                        if ep.still.width > 0 && episode-row.near-viewport : Image {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            source: ep.still;
+                                            image-fit: cover;
+                                        }
+
+                                        // Episode code pill top-left
+                                        Rectangle {
+                                            x: 6px;
+                                            y: 6px;
+                                            height: 19px;
+                                            width: ep-code-t.preferred-width + 10px;
+                                            border-radius: 4px;
+                                            background: #0b0b0fd8;
+                                            border-width: 1px;
+                                            border-color: #ffffff1c;
+
+                                            ep-code-t := Text {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                text: ep.ep_num < 10 ? "E0\{ep.ep_num}" : "E\{ep.ep_num}";
+                                                color: Theme.text;
+                                                font-size: 9.5px;
+                                                font-weight: 700;
+                                                font-family: Theme.mono_font;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        // Center play overlay on hover
+                                        if !episode-row.is-missing : Rectangle {
+                                            opacity: thumb-touch.has-hover ? 1 : 0;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            background: #0b0b0f66;
+
+                                            Rectangle {
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                width: 34px;
+                                                height: 34px;
+                                                border-radius: 17px;
+                                                background: Theme.accent;
+
+                                                Icon {
+                                                    x: (parent.width - self.width) / 2 + 1px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    name: "play";
+                                                    icon_size: 13px;
+                                                    tint: Theme.bg;
+                                                }
+                                            }
+                                        }
+
+                                        // Bottom progress bar
+                                        if episode-row.in-progress || episode-row.is-watched : Rectangle {
+                                            x: 0px;
+                                            y: parent.height - 3px;
+                                            width: parent.width;
+                                            height: 3px;
+                                            background: #ffffff24;
+
+                                            Rectangle {
+                                                x: 0px;
+                                                width: parent.width * (episode-row.is-watched ? 1.0 : ep.progress);
+                                                height: parent.height;
+                                                background: episode-row.is-watched ? Theme.success : Theme.accent;
+                                            }
+                                        }
+
+                                        thumb-touch := TouchArea {
+                                            mouse-cursor: episode-row.is-missing ? default : pointer;
+                                            enabled: !episode-row.is-missing;
+                                            clicked => { root.play_episode(ep.file_id); }
+                                        }
+                                    }
+
+                                    // Episode title, inline status, meta, and concise overview
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 160px;
+                                        spacing: 5px;
                                         alignment: start;
 
-                                        Text {
-                                            horizontal-stretch: 1;
-                                            text: ep.ep_num + ". " + ep.title;
-                                            color: Theme.text;
-                                            font-size: 15px;
-                                            font-weight: 700;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: start;
+
+                                            Text {
+                                                text: ep.ep_num + ". " + ep.title;
+                                                color: Theme.text;
+                                                font-size: 14px;
+                                                font-weight: 600;
+                                                overflow: elide;
+                                                vertical-alignment: center;
+                                                font-family: Theme.ui_font;
+                                            }
+
+                                            if episode-row.in-progress : VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    height: 18px;
+                                                    width: cont-t.preferred-width + 10px;
+                                                    border-radius: 4px;
+                                                    background: Theme.accent;
+
+                                                    cont-t := Text {
+                                                        width: parent.width;
+                                                        height: parent.height;
+                                                        text: "CONTINUE";
+                                                        color: Theme.bg;
+                                                        font-size: 9.5px;
+                                                        font-weight: 700;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                        font-family: Theme.ui_font;
+                                                    }
+                                                }
+                                            }
+
+                                            Text {
+                                                text: episode-row.is-watched ? "Watched"
+                                                    : episode-row.in-progress ? "\{round(ep.progress * 100)}% watched"
+                                                    : episode-row.is-missing ? "Not downloaded"
+                                                    : "Ready";
+                                                color: episode-row.is-watched ? Theme.success_text
+                                                    : episode-row.in-progress ? Theme.accent_hi
+                                                    : Theme.text_mute;
+                                                font-size: 11.5px;
+                                                font-weight: 500;
+                                                vertical-alignment: center;
+                                                font-family: Theme.ui_font;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+
+                                            if ep.air_date != "" : Text {
+                                                color: Theme.text_mute;
+                                                font-size: 11.5px;
+                                                vertical-alignment: center;
+                                                font-family: Theme.ui_font;
+                                                text: ep.air_date;
+                                            }
+
+                                            if ep.air_date != "" && (ep.duration_label != "" || ep.tmdb_rating_label != "" || ep.imdb_rating_label != "") : Text {
+                                                color: Theme.text_mute;
+                                                font-size: 11.5px;
+                                                vertical-alignment: center;
+                                                text: "·";
+                                            }
+
+                                            if ep.duration_label != "" : Text {
+                                                color: Theme.text_mute;
+                                                font-size: 11.5px;
+                                                vertical-alignment: center;
+                                                font-family: Theme.ui_font;
+                                                text: ep.duration_label;
+                                            }
+
+                                            if ep.duration_label != "" && (ep.tmdb_rating_label != "" || ep.imdb_rating_label != "") : Text {
+                                                color: Theme.text_mute;
+                                                font-size: 11.5px;
+                                                vertical-alignment: center;
+                                                text: "·";
+                                            }
+
+                                            if ep.tmdb_rating_label != "" || ep.imdb_rating_label != "" : RatingBadges {
+                                                tmdb: ep.tmdb_rating_label;
+                                                imdb: ep.imdb_rating_label;
+                                                font_size: 11.5px;
+                                                value_color: Theme.text_dim;
+                                                value_weight: 500;
+                                            }
+                                        }
+
+                                        if ep.overview != "" : Text {
+                                            text: ep.overview;
+                                            color: #b4b4c2;
+                                            font-size: 12.5px;
                                             wrap: word-wrap;
                                             font-family: Theme.ui_font;
                                         }
+                                    }
 
-                                        Rectangle {
-                                            width: 24px;
-                                            height: 24px;
-                                            border-radius: 12px;
-                                            border-width: 1px;
-                                            border-color: ep.progress >= 0.9 ? #22c55ecc : ep.progress > 0.0 ? #fbbf24cc : Theme.border;
-                                            background: ep.progress >= 0.9 ? #22c55e : ep.progress > 0.0 ? #fbbf24 : Theme.surface_higher;
+                                    // Inline actions on the right (Resume/Play + Watched check + Expand chevron)
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            height: 30px;
 
-                                            Icon {
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                                name: "check";
-                                                icon_size: 12px;
-                                                tint: ep.progress > 0.0 ? Theme.bg : Theme.text_dim;
+                                            if !episode-row.is-missing : ButtonChip {
+                                                height: 30px;
+                                                primary: episode-row.in-progress;
+                                                label: episode-row.in-progress ? "Resume" : "Play";
+                                                icon_name: "play";
+                                                clicked => { root.play_episode(ep.file_id); }
                                             }
 
-                                            TouchArea {
-                                                clicked => {
-                                                    root.episode_watch_toggle(ep.file_id);
+                                            if !episode-row.is-missing : Rectangle {
+                                                width: 30px;
+                                                height: 30px;
+                                                border-radius: 7px;
+                                                border-width: 1px;
+                                                border-color: episode-row.is-watched ? #4ade8055 : (wt-t.has-hover ? Theme.border_hi : transparent);
+                                                background: episode-row.is-watched ? #4ade801c : (wt-t.has-hover ? Theme.surface_hi : transparent);
+
+                                                Icon {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    name: "check";
+                                                    icon_size: 14px;
+                                                    tint: episode-row.is-watched ? Theme.success : Theme.text_mute;
+                                                }
+
+                                                wt-t := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.episode_watch_toggle(ep.file_id); }
+                                                }
+                                            }
+
+                                            // Expand/collapse guest stars & crew drawer chevron
+                                            if ep.credits.length > 0 : Rectangle {
+                                                width: 30px;
+                                                height: 30px;
+                                                border-radius: 7px;
+                                                background: exp-t.has-hover ? Theme.surface_hi : transparent;
+
+                                                Icon {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    name: "chevron-down";
+                                                    icon_size: 14px;
+                                                    tint: episode-row.is-open ? Theme.accent_hi : Theme.text_mute;
+                                                    transform-rotation: episode-row.is-open ? 180deg : 0deg;
+                                                }
+
+                                                exp-t := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.expanded_episode_idx = episode-row.is-open ? -1 : idx;
+                                                    }
                                                 }
                                             }
                                         }
                                     }
-
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        alignment: start;
-
-                                        if ep.air_date != "" : Text {
-                                            color: Theme.text_mute;
-                                            font-size: 11.5px;
-                                            font-family: Theme.ui_font;
-                                            text: ep.air_date;
-                                        }
-
-                                        if ep.air_date != "" && (ep.duration_label != "" || ep.tmdb_rating_label != "" || ep.imdb_rating_label != "") : Text {
-                                            color: Theme.text_mute;
-                                            font-size: 11.5px;
-                                            font-family: Theme.ui_font;
-                                            text: "·";
-                                        }
-
-                                        if ep.duration_label != "" : HorizontalLayout {
-                                            spacing: 4px;
-                                            alignment: center;
-
-                                            Icon {
-                                                name: "clock";
-                                                icon_size: 11px;
-                                                tint: Theme.text_mute;
-                                                y: (parent.height - self.height) / 2;
-                                            }
-
-                                            Text {
-                                                color: Theme.text_mute;
-                                                font-size: 11.5px;
-                                                font-family: Theme.ui_font;
-                                                text: ep.duration_label;
-                                            }
-                                        }
-
-                                        if ep.duration_label != "" && (ep.tmdb_rating_label != "" || ep.imdb_rating_label != "") : Text {
-                                            color: Theme.text_mute;
-                                            font-size: 11.5px;
-                                            font-family: Theme.ui_font;
-                                            text: "·";
-                                        }
-
-                                        if ep.tmdb_rating_label != "" || ep.imdb_rating_label != "" : episode-ratings := RatingBadges {
-                                            tmdb: ep.tmdb_rating_label;
-                                            imdb: ep.imdb_rating_label;
-                                            font_size: 11.5px;
-                                            value_color: Theme.text_dim;
-                                            value_weight: 400;
-                                        }
-                                    }
-
-                                    Text {
-                                        text: ep.overview;
-                                        color: Theme.text_dim;
-                                        font-size: 12.5px;
-                                        wrap: word-wrap;
-                                        font-family: Theme.ui_font;
-                                    }
                                 }
 
-                                HorizontalLayout {
-                                    width: episode-action-w;
-                                    spacing: 8px;
-                                    alignment: end;
+                                // Integrated full-width guest stars & crew drawer
+                                if episode-row.is-open && ep.credits.length > 0 : Rectangle {
+                                    width: parent.width;
+                                    background: #0c0c12;
 
-                                    if ep.file_id != "" : ButtonChip {
-                                        primary: true;
-                                        label: "Play";
-                                        icon_name: "play";
-                                        clicked => { root.play_episode(ep.file_id); }
-                                    }
-
-                                    if ep.file_id != "" : ButtonChip {
-                                        primary: false;
-                                        label: "Subtitles";
-                                        icon_name: "subtitles";
-                                        clicked => { root.subtitles_clicked(ep.file_id); }
-                                    }
-                                }
-                            }
-
-                            if ep.credits.length > 0 : VerticalLayout {
-                                spacing: 8px;
-
-                                Text {
-                                    text: "Guest Stars & Crew";
-                                    color: Theme.text_mute;
-                                    font-size: 10px;
-                                    font-weight: 700;
-                                    letter-spacing: 0.6px;
-                                    font-family: Theme.ui_font;
-                                }
-
-                                // Fixed-height slot; the strip itself only exists near the viewport.
-                                Rectangle {
-                                    height: 120px;
-                                    background: transparent;
-
-                                    if episode-row.near-viewport : Flickable {
+                                    Rectangle {
+                                        y: 0px;
                                         width: parent.width;
-                                        height: parent.height;
-                                        viewport-width: parent.width;
+                                        height: 1px;
+                                        background: Theme.divider;
+                                    }
 
-                                        HorizontalLayout {
-                                            spacing: 10px;
-                                            alignment: start;
+                                    VerticalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 12px;
+                                        padding-bottom: 14px;
+                                        spacing: 8px;
 
-                                            for credit[idx] in ep.credits: EpisodeCreditCard {
-                                                credit: credit;
+                                        Text {
+                                            text: "GUEST STARS & CREW";
+                                            color: Theme.text_mute;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            letter-spacing: 0.8px;
+                                            font-family: Theme.ui_font;
+                                        }
+
+                                        Rectangle {
+                                            height: 114px;
+                                            background: transparent;
+
+                                            if episode-row.near-viewport : Flickable {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                viewport-width: max(parent.width, ep.credits.length * 78px);
+
+                                                HorizontalLayout {
+                                                    spacing: 10px;
+                                                    alignment: start;
+
+                                                    for credit[cidx] in ep.credits: EpisodeCreditCard {
+                                                        credit: credit;
+                                                    }
+                                                }
                                             }
                                         }
                                     }

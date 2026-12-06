@@ -17,11 +17,54 @@ use super::{Services, UiState, VIEW_FILES};
 
 // id -> last-known status string from /transfers/list
 type StatusCache = Arc<Mutex<HashMap<u64, String>>>;
+type CachedItems = Arc<Mutex<Vec<TransferItem>>>;
+
+fn apply_transfers_items(app: &AppWindow, all_items: &[TransferItem]) {
+    let query = app.get_transfers_query().trim().to_lowercase();
+    let filtered: Vec<TransferItem> = if query.is_empty() {
+        all_items.to_vec()
+    } else {
+        all_items
+            .iter()
+            .filter(|i| {
+                i.title.to_lowercase().contains(&query) || i.meta.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect()
+    };
+    let count = all_items.len();
+    let active_count = filtered
+        .iter()
+        .filter(|i| i.status_style == 0 || i.status_style == 1)
+        .count() as i32;
+    let completed_count = filtered.iter().filter(|i| i.status_style == 2).count() as i32;
+    let failed_count = filtered.iter().filter(|i| i.status_style == 3).count() as i32;
+    app.set_transfers_total_count(filtered.len() as i32);
+    app.set_transfers_active_count(active_count);
+    app.set_transfers_completed_count(completed_count);
+    app.set_transfers_failed_count(failed_count);
+    app.set_transfers_items(ModelRc::from(Rc::new(VecModel::from(filtered))));
+    app.set_transfers_count_label(
+        format!("{count} transfer{}", if count == 1 { "" } else { "s" }).into(),
+    );
+}
 
 pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt: &Arc<Runtime>) {
     let refreshing = Arc::new(AtomicBool::new(false));
     let pending_cancel: Rc<RefCell<Option<(u64, String)>>> = Rc::new(RefCell::new(None));
     let status_cache: StatusCache = Arc::new(Mutex::new(HashMap::new()));
+    let cached_items: CachedItems = Arc::new(Mutex::new(Vec::new()));
+
+    app.on_transfers_query_changed({
+        let weak = app.as_weak();
+        let cached_items = cached_items.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                let items = cached_items.lock().unwrap().clone();
+                apply_transfers_items(&app, &items);
+            }
+        }
+    });
 
     app.on_transfers_refresh({
         let weak = app.as_weak();
@@ -30,6 +73,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
         let rt = rt.clone();
         let refreshing = refreshing.clone();
         let status_cache = status_cache.clone();
+        let cached_items = cached_items.clone();
         move || {
             refresh_transfers(
                 weak.clone(),
@@ -38,6 +82,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
                 rt.clone(),
                 refreshing.clone(),
                 status_cache.clone(),
+                cached_items.clone(),
             );
         }
     });
@@ -460,6 +505,7 @@ fn refresh_transfers(
     rt: Arc<Runtime>,
     refreshing: Arc<AtomicBool>,
     status_cache: StatusCache,
+    cached_items: CachedItems,
 ) {
     if refreshing.swap(true, Ordering::SeqCst) {
         return;
@@ -483,15 +529,14 @@ fn refresh_transfers(
                             cache.insert(t.id, t.status.clone());
                         }
                     }
-                    let count = transfers.len();
                     let items = transfers
                         .iter()
                         .map(transfer_to_item)
                         .collect::<Vec<TransferItem>>();
-                    app.set_transfers_items(ModelRc::from(Rc::new(VecModel::from(items))));
-                    app.set_transfers_count_label(
-                        format!("{count} transfer{}", if count == 1 { "" } else { "s" }).into(),
-                    );
+                    if let Ok(mut guard) = cached_items.lock() {
+                        *guard = items.clone();
+                    }
+                    apply_transfers_items(&app, &items);
                     if app.get_transfers_status().starts_with("Could not load") {
                         app.set_transfers_status("".into());
                     }

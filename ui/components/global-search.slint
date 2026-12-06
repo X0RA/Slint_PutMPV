@@ -1,0 +1,499 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SearchResultItem } from "../types.slint";
+import { Icon } from "icons.slint";
+
+component ResultRow inherits Rectangle {
+    in property <SearchResultItem> item;
+    in property <bool> selected: false;
+    in property <bool> is_media: false;
+    callback clicked();
+
+    height: is_media ? 56px : 50px;
+    border-radius: 8px;
+    background: root.selected ? Theme.accent_soft : (row-touch.has-hover ? Theme.surface_hi : transparent);
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent_border : transparent;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 12px;
+
+        // Thumbnail (poster for media, icon box for files/folders)
+        Rectangle {
+            width: root.is_media ? 28px : 30px;
+            vertical-stretch: 1;
+
+            if (root.is_media && root.item.has_poster) : Rectangle {
+                x: 0px;
+                y: (parent.height - 40px) / 2;
+                width: 28px;
+                height: 40px;
+                border-radius: 4px;
+                clip: true;
+                background: Theme.surface_higher;
+
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.item.poster;
+                    image-fit: cover;
+                }
+            }
+
+            if (!root.is_media || !root.item.has_poster) : Rectangle {
+                x: 0px;
+                y: (parent.height - 30px) / 2;
+                width: 30px;
+                height: 30px;
+                border-radius: 7px;
+                background: root.item.kind == "folder" ? Theme.accent_soft : Theme.surface_higher;
+                border-width: 1px;
+                border-color: root.item.kind == "folder" ? Theme.accent_border : Theme.border;
+
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: root.item.icon_name;
+                    icon_size: 15px;
+                    tint: root.item.kind == "folder" ? Theme.accent_hi : (root.is_media ? Theme.accent : Theme.text_dim);
+                }
+            }
+        }
+
+        // Title + subtitle stack
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.item.title;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 500;
+                font-family: Theme.ui_font;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+
+            if (root.item.subtitle != "") : Text {
+                text: root.item.subtitle;
+                color: Theme.text_mute;
+                font-size: 11.5px;
+                font-family: Theme.ui_font;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+
+        // Right badge / size
+        if (root.item.badge != "") : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 20px;
+                border-radius: 5px;
+                background: root.is_media ? Theme.surface_higher : transparent;
+                border-width: root.is_media ? 1px : 0px;
+                border-color: Theme.border;
+
+                HorizontalLayout {
+                    padding-left: root.is_media ? 7px : 0px;
+                    padding-right: root.is_media ? 7px : 0px;
+                    Text {
+                        text: root.item.badge;
+                        color: root.is_media ? Theme.text_dim : Theme.text_mute;
+                        font-size: 11px;
+                        font-family: root.is_media ? Theme.ui_font : Theme.mono_font;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    row-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component GlobalSearchOverlay inherits FocusScope {
+    in-out property <string> query: "";
+    in property <[SearchResultItem]> media_results: [];
+    in property <[SearchResultItem]> file_results: [];
+    callback query_changed();
+    callback select_result(kind: string, target_id: string);
+    callback search_torrents(query: string);
+    callback close();
+
+    focus-on-click: false;
+
+    private property <int> selected_index: 0;
+    private property <int> total_items: root.media_results.length + root.file_results.length + (root.query != "" ? 1 : 0);
+
+    function activate_selected() {
+        if (root.selected_index >= 0 && root.selected_index < root.media_results.length) {
+            root.select_result(
+                root.media_results[root.selected_index].kind,
+                root.media_results[root.selected_index].target_id,
+            );
+        } else if (root.selected_index >= root.media_results.length
+            && root.selected_index < root.media_results.length + root.file_results.length) {
+            root.select_result(
+                root.file_results[root.selected_index - root.media_results.length].kind,
+                root.file_results[root.selected_index - root.media_results.length].target_id,
+            );
+        } else if (root.query != "") {
+            root.search_torrents(root.query);
+        }
+    }
+
+    init => {
+        root.selected_index = 0;
+        search-input.focus();
+        search-input.select-all();
+    }
+
+    key-pressed(event) => {
+        if (event.text == Key.Escape) {
+            root.close();
+            return accept;
+        }
+        if (event.text == Key.DownArrow) {
+            if (root.total_items > 0) {
+                root.selected_index = Math.mod(root.selected_index + 1, root.total_items);
+            }
+            return accept;
+        }
+        if (event.text == Key.UpArrow) {
+            if (root.total_items > 0) {
+                root.selected_index = Math.mod(root.selected_index - 1 + root.total_items, root.total_items);
+            }
+            return accept;
+        }
+        reject
+    }
+
+    // Dark scrim backdrop
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #00000099;
+    }
+
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.close(); }
+    }
+
+    // Centered search dialog
+    modal := Rectangle {
+        width: min(640px, parent.width - 48px);
+        height: min(max(164px, 52px + results-col.preferred-height + 4px), min(540px, parent.height - 120px));
+        x: (parent.width - self.width) / 2;
+        y: clamp(64px, parent.height * 0.11, 104px);
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: Theme.border_hi;
+        background: #14141b;
+        clip: true;
+
+        // Absorb clicks inside modal so they don't dismiss backdrop
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+        }
+
+        // Top search bar
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 52px;
+            background: transparent;
+
+            Icon {
+                x: 16px;
+                y: (parent.height - self.height) / 2;
+                name: "search";
+                icon_size: 16px;
+                tint: Theme.accent_hi;
+            }
+
+            search-input := TextInput {
+                x: 42px;
+                y: 0px;
+                width: parent.width - (root.query != "" ? 124px : 92px);
+                height: parent.height;
+                text <=> root.query;
+                font-size: 14px;
+                font-family: Theme.ui_font;
+                color: Theme.text;
+                selection-foreground-color: Theme.bg;
+                selection-background-color: Theme.accent;
+                vertical-alignment: center;
+                changed text => {
+                    root.selected_index = 0;
+                    root.query_changed();
+                }
+                accepted => {
+                    root.activate_selected();
+                }
+            }
+
+            if (root.query == "") : Text {
+                x: 42px;
+                y: 0px;
+                width: parent.width - 104px;
+                height: parent.height;
+                text: "Search files, folders, movies, and TV shows…";
+                color: Theme.text_mute;
+                font-size: 14px;
+                font-family: Theme.ui_font;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if (root.query != "") : Rectangle {
+                x: parent.width - 80px;
+                y: (parent.height - self.height) / 2;
+                width: 24px;
+                height: 24px;
+                border-radius: 6px;
+                background: clear-touch.has-hover ? Theme.surface_higher : transparent;
+
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: "close";
+                    icon_size: 12px;
+                    tint: clear-touch.has-hover ? Theme.text : Theme.text_mute;
+                }
+
+                clear-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.query = "";
+                        root.selected_index = 0;
+                        root.query_changed();
+                        search-input.focus();
+                    }
+                }
+            }
+
+            Rectangle {
+                x: parent.width - 48px;
+                y: (parent.height - self.height) / 2;
+                width: 34px;
+                height: 20px;
+                border-radius: 5px;
+                border-width: 1px;
+                border-color: Theme.border_hi;
+                background: esc-touch.has-hover ? Theme.surface_hi : transparent;
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "ESC";
+                    color: Theme.text_mute;
+                    font-size: 10px;
+                    font-family: Theme.mono_font;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                esc-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.close(); }
+                }
+            }
+
+            Rectangle {
+                x: 0px;
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+        }
+
+        // Results area
+        ScrollView {
+            x: 0px;
+            y: 52px;
+            width: parent.width;
+            height: parent.height - 52px;
+            viewport-width: self.visible-width;
+            viewport-height: results-col.preferred-height;
+
+            results-col := VerticalLayout {
+                width: parent.width;
+                padding: 8px;
+                spacing: 4px;
+
+                if (root.query == "") : Rectangle {
+                    height: 88px;
+                    background: transparent;
+
+                    VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        alignment: center;
+                        spacing: 6px;
+
+                        Text {
+                            text: "Search across your library and Put.io files";
+                            color: Theme.text_dim;
+                            font-size: 13px;
+                            font-weight: 500;
+                            font-family: Theme.ui_font;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "Matches filenames, folders, and scraped movie or TV show titles";
+                            color: Theme.text_mute;
+                            font-size: 11.5px;
+                            font-family: Theme.ui_font;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                if (root.query != "" && root.media_results.length > 0) : VerticalLayout {
+                    spacing: 2px;
+
+                    Rectangle {
+                        height: 24px;
+                        Text {
+                            x: 10px;
+                            y: 0px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text: "MEDIA · " + root.media_results.length;
+                            color: Theme.text_faint;
+                            font-size: 10px;
+                            font-weight: 600;
+                            letter-spacing: 0.9px;
+                            font-family: Theme.ui_font;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    for item[idx] in root.media_results : ResultRow {
+                        item: item;
+                        is_media: true;
+                        selected: root.selected_index == idx;
+                        clicked => { root.select_result(item.kind, item.target_id); }
+                    }
+                }
+
+                if (root.query != "" && root.file_results.length > 0) : VerticalLayout {
+                    spacing: 2px;
+                    padding-top: root.media_results.length > 0 ? 6px : 0px;
+
+                    Rectangle {
+                        height: 24px;
+                        Text {
+                            x: 10px;
+                            y: 0px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text: "FILES · " + root.file_results.length;
+                            color: Theme.text_faint;
+                            font-size: 10px;
+                            font-weight: 600;
+                            letter-spacing: 0.9px;
+                            font-family: Theme.ui_font;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    for item[idx] in root.file_results : ResultRow {
+                        item: item;
+                        is_media: false;
+                        selected: root.selected_index == (root.media_results.length + idx);
+                        clicked => { root.select_result(item.kind, item.target_id); }
+                    }
+                }
+
+                if (root.query != "" && root.media_results.length == 0 && root.file_results.length == 0) : Rectangle {
+                    height: 64px;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "No matching files or media in your library.";
+                        color: Theme.text_mute;
+                        font-size: 13px;
+                        font-family: Theme.ui_font;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if (root.query != "") : VerticalLayout {
+                    padding-top: 4px;
+                    spacing: 4px;
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border;
+                    }
+
+                    Rectangle {
+                        property <bool> is_selected: root.selected_index == (root.media_results.length + root.file_results.length);
+                        height: 40px;
+                        border-radius: 8px;
+                        background: self.is_selected ? Theme.accent_soft : (torrents-touch.has-hover ? Theme.surface_hi : transparent);
+                        border-width: 1px;
+                        border-color: self.is_selected ? Theme.accent_border : transparent;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 12px;
+                            spacing: 10px;
+
+                            Rectangle {
+                                width: 16px;
+                                vertical-stretch: 1;
+                                Icon {
+                                    x: 0px;
+                                    y: (parent.height - self.height) / 2;
+                                    name: "magnet";
+                                    icon_size: 14px;
+                                    tint: Theme.accent_hi;
+                                }
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Search torrents for “" + root.query + "”";
+                                color: Theme.text;
+                                font-size: 12.5px;
+                                font-family: Theme.ui_font;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: "Discover → Torrents";
+                                color: Theme.text_mute;
+                                font-size: 11px;
+                                font-family: Theme.ui_font;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        torrents-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.search_torrents(root.query); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

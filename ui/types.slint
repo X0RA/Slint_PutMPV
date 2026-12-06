@@ -92,6 +92,10 @@ export struct MagnetItem {
     seeders: string,
     peers: string,
     magnet_link: string,
+    tag_res: string,
+    tag_hdr: string,
+    tag_codec: string,
+    tag_audio: string,
 }
 
 export struct TransferItem {
@@ -146,4 +150,37 @@ export struct TvEpisodeRow {
     still: image,
     file_id: string,
     credits: [TvEpisodeCredit],
+}
+
+export struct DiscoverItem {
+    tmdb_id: int,
+    title: string,
+    is_tv: bool,
+    year: string,
+    rating: string,
+    badge: string,
+    channel: string,
+    subtitle: string,
+    overview: string,
+    bucket: string,
+    query: string,
+    tint: color,
+    ink: color,
+    in_watchlist: bool,
+    in_library: bool,
+    poster: image,
+    backdrop: image,
+    genres: string,
+    vote_count: string,
+}
+
+export struct SearchResultItem {
+    kind: string,
+    icon_name: string,
+    title: string,
+    subtitle: string,
+    badge: string,
+    poster: image,
+    has_poster: bool,
+    target_id: string,
 }

@@ -25,44 +25,47 @@ export component PlayerTopBar inherits Rectangle {
 
     back := Rectangle {
         x: 16px;
-        y: 12px;
-        width: 68px;
+        y: 14px;
+        width: 72px;
         height: 30px;
-        background: transparent;
+        border-radius: 7px;
+        background: back-touch.has-hover ? #ffffff14 : transparent;
 
         Icon {
-            x: 0px;
+            x: 6px;
             y: (parent.height - self.height) / 2;
             name: "chevron-left";
             icon_size: 14px;
-            tint: back-touch.has-hover ? #ffffff : #8a8a8a;
+            tint: back-touch.has-hover ? Theme.text : #c8cad4;
         }
 
         Text {
-            x: 17px;
+            x: 24px;
             y: 0px;
             height: parent.height;
             text: "Back";
-            color: back-touch.has-hover ? #ffffff : #8a8a8a;
-            font-size: 12px;
+            color: back-touch.has-hover ? Theme.text : #c8cad4;
+            font-size: 13px;
+            font-weight: 500;
             font-family: Theme.ui_font;
             vertical-alignment: center;
         }
 
         back-touch := TouchArea {
+            mouse-cursor: pointer;
             clicked => { root.close(); }
         }
     }
 
     Text {
-        x: 210px;
+        x: 160px;
         y: 14px;
-        width: parent.width - 420px;
-        height: 22px;
+        width: parent.width - 320px;
+        height: 30px;
         text: root.title;
-        color: #a0a0a0;
-        font-size: 12px;
-        font-weight: 400;
+        color: #d6d8e0;
+        font-size: 13.5px;
+        font-weight: 500;
         font-family: Theme.ui_font;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -74,7 +77,7 @@ export component PlayerTopBar inherits Rectangle {
         accessible-label: "Playback settings";
         accessible-action-default => { root.settings_clicked(); }
         x: parent.width - self.width - 16px;
-        y: 10px;
+        y: 14px;
         icon_name: "settings";
         tone: "subtle";
         clicked => { root.settings_clicked(); }

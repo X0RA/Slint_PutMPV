@@ -157,7 +157,7 @@ export component PlayerSettingsPanel inherits Rectangle {
                 }
             }
             HorizontalLayout {
-                height: 34px; spacing: 12px;
+                height: 36px; spacing: 12px;
                 SettingsToggleRow {
                     horizontal-stretch: 1;
                     label: "Remember for next time";
@@ -165,7 +165,10 @@ export component PlayerSettingsPanel inherits Rectangle {
                     framed: false; switch-first: true; checked: root.locked;
                     toggled(value) => { root.toggle_lock(root.section == 3 ? 0 : root.section); }
                 }
-                SettingsButton { height: 30px; text: "Reset all"; clicked => { root.reset(root.section); } }
+                VerticalLayout {
+                    alignment: center;
+                    SettingsButton { height: 30px; text: "Reset all"; clicked => { root.reset(root.section); } }
+                }
             }
         }
         SettingsDivider { y: parent.height - 1px; width: parent.width; }

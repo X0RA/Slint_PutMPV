@@ -17,6 +17,8 @@ pub struct PutIoFile {
     #[serde(default)]
     pub updated_at: Option<String>,
     #[serde(default)]
+    pub deleted_at: Option<String>,
+    #[serde(default)]
     pub parent_id: Option<u64>,
     #[serde(default)]
     pub folder_type: Option<String>,

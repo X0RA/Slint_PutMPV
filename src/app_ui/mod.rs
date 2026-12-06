@@ -2,6 +2,7 @@
 //! generated Slint types.
 
 pub(crate) mod auth;
+mod discover;
 mod episode_playback;
 pub(crate) mod files;
 pub(crate) mod magnets;
@@ -11,6 +12,7 @@ pub(crate) mod metadata_ui;
 pub(crate) mod models;
 mod movie;
 mod ratings;
+mod search;
 pub(crate) mod settings;
 pub(crate) mod state;
 pub(crate) mod toast;
@@ -220,11 +222,20 @@ pub(crate) fn install(app: &AppWindow, ctx: &UiCtx) {
         app,
         &ctx.state,
         &ctx.services,
-        request_refresh,
+        request_refresh.clone(),
         &ctx.services.rt,
     );
 
+    search::install(
+        app,
+        &ctx.state,
+        &ctx.models,
+        &ctx.services,
+        request_refresh,
+    );
+
     watchlist::install(app, &ctx.services);
+    discover::install(app, &ctx.services);
     auth::install(app, &ctx.services, &ctx.state, &ctx.services.rt);
     transfers::install(app, &ctx.services, &ctx.state, &ctx.services.rt);
     magnets::install(app, &ctx.services, &ctx.state, &ctx.services.rt);

@@ -266,14 +266,14 @@ impl ConfigStore {
     pub fn files_sort(&self) -> i32 {
         let sort = self.inner.lock().unwrap().files_sort;
         match sort {
-            1..=3 => sort,
+            1..=4 => sort,
             _ => 0,
         }
     }
 
     pub fn set_files_sort(&self, sort: i32) -> Result<()> {
         self.update(|guard| {
-            guard.files_sort = if (1..=3).contains(&sort) { sort } else { 0 };
+            guard.files_sort = if (1..=4).contains(&sort) { sort } else { 0 };
         })
     }
 

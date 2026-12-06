@@ -31,13 +31,14 @@ export component PlayerIconButton inherits Rectangle {
 
     Icon {
         x: (parent.width - self.width) / 2;
-        y: root.large_icon || root.small_icon ? 6px : (root.slightly_smaller_icon ? 7.5px : (parent.height - self.height) / 2);
+        y: (parent.height - self.height) / 2;
         name: root.icon_name;
-        icon_size: root.tone == "accent-circle" ? 20px : (root.large_icon || root.small_icon ? 17px : (root.slightly_smaller_icon ? 15px : 16px));
-        tint: root.tone == "accent-circle" ? #ffffff : (root.tone == "subtle" ? #666666 : #808080);
+        icon_size: root.tone == "accent-circle" ? 18px : (root.large_icon || root.small_icon ? 17px : (root.slightly_smaller_icon ? 15px : 16px));
+        tint: root.tone == "accent-circle" ? Theme.bg : (touch.has-hover ? Theme.text : (root.tone == "subtle" ? #a4a6b4 : #c8cad6));
     }
 
     touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => {
             if (root.enabled) {
                 root.clicked();

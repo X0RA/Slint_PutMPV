@@ -105,10 +105,10 @@ export component WatchSyncSettingsPanel inherits VerticalLayout {
 
     Rectangle {
         height: played-card.preferred-height;
-        border-radius: 10px;
+        border-radius: 12px;
         border-width: 1px;
         border-color: Theme.border;
-        background: Theme.surface;
+        background: Theme.panel;
         clip: true;
         played-card := VerticalLayout {
             spacing: 0px;
@@ -118,56 +118,105 @@ export component WatchSyncSettingsPanel inherits VerticalLayout {
                 header-row := HorizontalLayout {
                     padding-left: 22px;
                     padding-right: 22px;
-                    padding-top: 16px;
-                    padding-bottom: 16px;
-                    spacing: 24px;
-                    Text { text: "Watch progress"; color: Theme.text; font-size: 14px; font-weight: 600; font-family: Theme.ui_font; vertical-alignment: center; }
-                    if (root.active_profile != "") : HorizontalLayout {
-                        spacing: 6px;
-                        Text { text: "Syncing via"; color: Theme.text_mute; font-size: 11px; font-family: Theme.ui_font; vertical-alignment: center; }
+                    padding-top: 18px;
+                    padding-bottom: 18px;
+                    spacing: 20px;
+
+                    if (root.active_profile != "") : VerticalLayout {
+                        spacing: 4px;
+                        alignment: center;
+                        Text { text: "Syncing via"; color: Theme.text_mute; font-size: 11px; font-family: Theme.ui_font; }
                         Rectangle {
-                            width: profile-label.preferred-width + 14px;
-                            height: 20px;
-                            border-radius: 5px;
+                            width: profile-label.preferred-width + 16px;
+                            height: 24px;
+                            border-radius: 6px;
                             background: Theme.accent_soft;
-                            profile-label := Text { text: root.active_profile; color: Theme.accent_hi; font-size: 11px; font-weight: 500; font-family: Theme.ui_font; vertical-alignment: center; horizontal-alignment: center; }
+                            border-width: 1px;
+                            border-color: Theme.accent_border;
+                            profile-label := Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: root.active_profile;
+                                color: Theme.accent_text;
+                                font-size: 12px;
+                                font-weight: 600;
+                                font-family: Theme.ui_font;
+                                vertical-alignment: center;
+                                horizontal-alignment: center;
+                            }
                         }
                     }
-                    if (root.active_profile != "") : Rectangle { width: 1px; height: 20px; background: Theme.border; }
-                    HorizontalLayout {
-                        spacing: 4px;
-                        Text { text: root.played_count; color: Theme.accent_hi; font-size: 17px; font-weight: 600; font-family: Theme.mono_font; vertical-alignment: center; }
-                        Text { text: "watched"; color: Theme.text_mute; font-size: 11px; font-family: Theme.ui_font; vertical-alignment: center; }
-                    }
-                    HorizontalLayout {
-                        spacing: 4px;
-                        Text { text: root.known_count; color: Theme.text; font-size: 17px; font-weight: 600; font-family: Theme.mono_font; vertical-alignment: center; }
-                        Text { text: "tracked"; color: Theme.text_mute; font-size: 11px; font-family: Theme.ui_font; vertical-alignment: center; }
-                    }
-                    if (root.known_count > 0) : Text {
-                        text: Math.round(root.played_count * 100 / root.known_count) + "%";
-                        color: Theme.text_mute;
-                        font-size: 11px;
+
+                    if (root.active_profile == "") : Text {
+                        text: "Watch progress";
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 600;
                         font-family: Theme.ui_font;
                         vertical-alignment: center;
                     }
-                    Rectangle { horizontal-stretch: 1; }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        ButtonChip { label: "Sync now"; icon_name: "refresh"; clicked => { root.sync_now(); } }
-                        ButtonChip { label: "Disable"; icon_name: "close"; danger: true; clicked => { root.disable_sync(); } }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text { text: root.played_count; color: Theme.accent_hi; font-size: 20px; font-weight: 600; font-family: Theme.mono_font; }
+                        Text { text: "watched"; color: Theme.text_mute; font-size: 11px; font-family: Theme.ui_font; }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text { text: root.known_count; color: Theme.text; font-size: 20px; font-weight: 600; font-family: Theme.mono_font; }
+                        Text { text: "tracked"; color: Theme.text_mute; font-size: 11px; font-family: Theme.ui_font; }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 6px;
+
+                        if (root.known_count > 0) : Rectangle {
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Theme.surface_higher;
+                            clip: true;
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width * max(0.0, min(1.0, root.played_count / max(1, root.known_count)));
+                                height: parent.height;
+                                border-radius: 3px;
+                                background: Theme.accent;
+                            }
+                        }
+
+                        if (root.known_count > 0) : Text {
+                            text: Math.round(root.played_count * 100 / root.known_count) + "% watched";
+                            color: Theme.text_mute;
+                            font-size: 11.5px;
+                            font-family: Theme.ui_font;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ButtonChip { height: 32px; label: "Sync now"; icon_name: "refresh"; clicked => { root.sync_now(); } }
+                            ButtonChip { height: 32px; label: "Disable"; icon_name: "close"; danger: true; clicked => { root.disable_sync(); } }
+                        }
                     }
                 }
-                Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border; }
             }
         }
     }
     Rectangle {
         height: profile-card.preferred-height;
-        border-radius: 10px;
+        border-radius: 12px;
         border-width: 1px;
         border-color: Theme.border;
-        background: Theme.surface;
+        background: Theme.panel;
         clip: false;
         profile-card := VerticalLayout {
             spacing: 0px;
@@ -179,17 +228,24 @@ export component WatchSyncSettingsPanel inherits VerticalLayout {
                     spacing: 8px;
                     alignment: end;
                     Dropdown { width: 240px; items: root.profile_labels; selected_index <=> root.existing_index; open <=> root.dropdown_open; placeholder: "Select profile"; selected(index) => { root.profile_selected(index); } }
-                    ButtonChip { width: new-btn.width; label: "Use existing"; primary: true; center_content: true; enabled: root.existing_index >= 0; clicked => { root.use_existing(); } }
+                    VerticalLayout {
+                        alignment: center;
+                        ButtonChip { height: 34px; width: new-btn.width; label: "Use existing"; primary: true; center_content: true; enabled: root.existing_index >= 0; clicked => { root.use_existing(); } }
+                    }
                 }
             }
             SettingsRow {
                 label: "Create or use by name";
                 hint: "A new profile is created on put.io if the name does not exist.";
+                show_divider: false;
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
                     TextFieldBox { width: 240px; placeholder: "Profile name"; text <=> root.new_name; }
-                    new-btn := ButtonChip { label: "Use / create profile"; primary: true; center_content: true; clicked => { root.use_new(); } }
+                    VerticalLayout {
+                        alignment: center;
+                        new-btn := ButtonChip { height: 34px; label: "Use / create profile"; primary: true; center_content: true; clicked => { root.use_new(); } }
+                    }
                 }
             }
         }

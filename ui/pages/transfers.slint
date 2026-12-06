@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { TransferItem } from "../types.slint";
-import { ButtonChip, IconButton, TextFieldBox } from "../components/primitives.slint";
+import { ButtonChip, FilterTab, IconButton, SearchField, TextFieldBox } from "../components/primitives.slint";
 import { Icon } from "../components/icons.slint";
 
 component RowActionButton inherits Rectangle {
@@ -201,7 +201,7 @@ component TransferRow inherits Rectangle {
     }
 }
 
-component ConfirmCancelOverlay inherits Rectangle {
+export component ConfirmCancelOverlay inherits Rectangle {
     in property <string> name;
     callback confirm();
     callback dismiss();
@@ -280,13 +280,14 @@ component ConfirmCancelOverlay inherits Rectangle {
     }
 }
 
-component AddTransferOverlay inherits Rectangle {
+export component AddTransferOverlay inherits Rectangle {
     in-out property <string> magnet;
+    in property <string> destination_label: "put.io root";
     callback close();
     callback submit_magnet();
     callback pick_torrent_file();
 
-    background: #00000080;
+    background: #00000099;
 
     TouchArea {
         width: parent.width;
@@ -296,13 +297,13 @@ component AddTransferOverlay inherits Rectangle {
 
     modal := Rectangle {
         x: (parent.width - self.width) / 2;
-        y: max(26px, (parent.height - self.height) / 2 - 34px);
-        width: min(520px, parent.width - 40px);
-        height: 278px;
-        border-radius: 10px;
+        y: max(26px, (parent.height - self.height) / 2 - 18px);
+        width: min(540px, parent.width - 40px);
+        height: modal-col.preferred-height;
+        border-radius: 14px;
         border-width: 1px;
         border-color: Theme.border_hi;
-        background: Theme.surface;
+        background: Theme.panel;
         clip: true;
 
         TouchArea {
@@ -310,94 +311,175 @@ component AddTransferOverlay inherits Rectangle {
             height: parent.height;
         }
 
-        Text {
-            x: 24px;
-            y: 22px;
-            text: "Add transfer";
-            color: Theme.text;
-            font-size: 18px;
-            font-weight: 700;
-            font-family: Theme.ui_font;
-        }
+        modal-col := VerticalLayout {
+            width: parent.width;
+            padding: 24px;
+            spacing: 14px;
 
-        IconButton {
-            x: parent.width - self.width - 20px;
-            y: 20px;
-            icon_name: "close";
-            clicked => { root.close(); }
-        }
+            HorizontalLayout {
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Add transfer";
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                    font-family: Theme.ui_font;
+                    vertical-alignment: center;
+                }
 
-        Text {
-            x: 24px;
-            y: 64px;
-            width: parent.width - 48px;
-            text: "Paste a magnet link or choose a .torrent file.";
-            color: Theme.text_dim;
-            font-size: 12px;
-            font-family: Theme.ui_font;
-        }
+                IconButton {
+                    icon_name: "close";
+                    clicked => { root.close(); }
+                }
+            }
 
-        Text {
-            x: 24px;
-            y: 104px;
-            text: "MAGNET";
-            color: Theme.text_mute;
-            font-size: 10.5px;
-            font-weight: 700;
-            letter-spacing: 0.8px;
-            font-family: Theme.ui_font;
-        }
+            Text {
+                text: "Paste a magnet link, .torrent URL, or direct link — or upload a .torrent file.";
+                color: Theme.text_dim;
+                font-size: 12.5px;
+                font-family: Theme.ui_font;
+                wrap: word-wrap;
+            }
 
-        TextFieldBox {
-            x: 24px;
-            y: 124px;
-            width: parent.width - 48px;
-            text <=> root.magnet;
-            monospace: true;
-            placeholder: "magnet:?xt=urn:btih:...";
-        }
+            VerticalLayout {
+                spacing: 6px;
 
-        Rectangle {
-            x: 24px;
-            y: 180px;
-            width: parent.width - 48px;
-            height: 1px;
-            background: Theme.border;
-        }
+                Text {
+                    text: "MAGNET OR LINK";
+                    color: Theme.text_mute;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                    letter-spacing: 0.9px;
+                    font-family: Theme.ui_font;
+                }
 
-        ButtonChip {
-            x: 24px;
-            y: 204px;
-            label: "Upload .torrent";
-            icon_name: "arrow-up";
-            clicked => { root.pick_torrent_file(); }
-        }
+                // Multi-line 3-line input well matching mockup
+                Rectangle {
+                    height: 82px;
+                    border-radius: 9px;
+                    border-width: 1px;
+                    border-color: magnet-in.has-focus ? Theme.accent_border : Theme.border_hi;
+                    background: Theme.bg;
 
-        ButtonChip {
-            x: parent.width - self.width - 110px;
-            y: 204px;
-            label: "Cancel";
-            clicked => { root.close(); }
-        }
+                    if (root.magnet == "") : Text {
+                        x: 12px;
+                        y: 10px;
+                        width: parent.width - 24px;
+                        text: "magnet:?xt=urn:btih:… or https://…";
+                        color: Theme.text_faint;
+                        font-size: 12.5px;
+                        font-family: Theme.mono_font;
+                    }
 
-        ButtonChip {
-            x: parent.width - self.width - 24px;
-            y: 204px;
-            label: "Add";
-            icon_name: "download";
-            primary: true;
-            clicked => { root.submit_magnet(); }
+                    magnet-in := TextInput {
+                        x: 12px;
+                        y: 10px;
+                        width: parent.width - 24px;
+                        height: parent.height - 20px;
+                        text <=> root.magnet;
+                        color: Theme.text;
+                        font-size: 12.5px;
+                        font-family: Theme.mono_font;
+                        single-line: false;
+                        wrap: word-wrap;
+                        accepted => { root.submit_magnet(); }
+                    }
+                }
+            }
+
+            // Destination + Upload .torrent row
+            HorizontalLayout {
+                spacing: 10px;
+                height: 34px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.surface;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 7px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon { name: "folder"; icon_size: 13px; tint: Theme.accent; }
+                        }
+
+                        Text {
+                            text: "Save to:";
+                            color: Theme.text_mute;
+                            font-size: 12px;
+                            font-family: Theme.ui_font;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.destination_label;
+                            color: Theme.text;
+                            font-size: 12px;
+                            font-weight: 500;
+                            font-family: Theme.ui_font;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                ButtonChip {
+                    height: 34px;
+                    label: "Upload .torrent";
+                    icon_name: "arrow-up";
+                    clicked => { root.pick_torrent_file(); }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+
+            // Footer: Cancel + Add transfer grouped cleanly on the right
+            HorizontalLayout {
+                spacing: 8px;
+
+                Rectangle { horizontal-stretch: 1; }
+
+                ButtonChip {
+                    height: 34px;
+                    label: "Cancel";
+                    clicked => { root.close(); }
+                }
+
+                ButtonChip {
+                    height: 34px;
+                    label: "Add transfer";
+                    icon_name: "plus";
+                    primary: true;
+                    clicked => { root.submit_magnet(); }
+                }
+            }
         }
     }
 }
 
-export component TransfersPage inherits Rectangle {
+export component TransfersPage inherits FocusScope {
     in-out property <bool> add_open: false;
     in-out property <string> magnet: "";
+    in-out property <string> query: "";
     in property <[TransferItem]> items;
     in property <bool> busy: false;
     in property <string> status: "";
     in property <string> count_label: "0 transfers";
+    in property <int> total_count: 0;
+    in property <int> active_count: 0;
+    in property <int> completed_count: 0;
+    in property <int> failed_count: 0;
     in-out property <bool> cancel_confirm_open: false;
     in property <string> cancel_name: "";
 
@@ -406,6 +488,7 @@ export component TransfersPage inherits Rectangle {
     callback submit_magnet();
     callback pick_torrent_file();
     callback refresh();
+    callback query_changed();
     callback reannounce(id: string);
     callback cancel_requested(id: string, name: string);
     callback cancel_confirm();
@@ -413,10 +496,37 @@ export component TransfersPage inherits Rectangle {
     callback clear_completed();
     callback go_to_file(file_id: string, parent_id: string);
 
-    private property <length> page_padding: root.width < 720px ? 20px : 36px;
+    private property <bool> compact: self.width <= 840px;
+    private property <bool> compact_searching: false;
+    private property <length> page_padding: root.width < 900px ? 20px : 28px;
     private property <length> content_width: root.width - page_padding * 2;
+    private property <int> filter_tab: 0; // 0 = All, 1 = Active, 2 = Completed, 3 = Failed
 
-    background: Theme.bg;
+    focus-on-click: false;
+
+    key-pressed(event) => {
+        if (event.text == "/" && !root.add_open && !root.cancel_confirm_open) {
+            if (root.compact) {
+                root.compact_searching = true;
+            }
+            transfers-search.focus_input();
+            return accept;
+        }
+        if (event.text == Key.Escape && root.compact && root.compact_searching) {
+            root.query = "";
+            root.query_changed();
+            transfers-search.blur();
+            root.compact_searching = false;
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+    }
 
     poll-timer := Timer {
         interval: 5000ms;
@@ -424,59 +534,326 @@ export component TransfersPage inherits Rectangle {
         triggered => { root.refresh(); }
     }
 
-    Text {
-        x: page_padding;
-        y: 36px;
-        text: "Transfers";
-        color: Theme.text;
-        font-size: 28px;
-        font-weight: 700;
-        font-family: Theme.ui_font;
-    }
+    // Flush full-width 112px two-row header bar
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 112px;
+        background: #0B0B0F;
 
-    Text {
-        x: page_padding;
-        y: 76px;
-        text: root.count_label;
-        color: Theme.text_mute;
-        font-size: 12px;
-        font-family: Theme.ui_font;
-    }
+        // Top row (58px): title + status + right mono count
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 58px;
+            padding-left: root.compact ? 16px : page_padding;
+            padding-right: root.compact ? 12px : page_padding;
+            spacing: root.compact ? 8px : 12px;
 
-    ButtonChip {
-        x: parent.width - page_padding - self.width;
-        y: 42px;
-        label: "Add";
-        icon_name: "download";
-        primary: true;
-        clicked => { root.open_add(); }
-    }
+            Text {
+                text: "Transfers";
+                color: #EDEDF2;
+                font-size: root.compact ? 17px : 18px;
+                font-weight: 700;
+                vertical-alignment: center;
+                font-family: Theme.ui_font;
+            }
 
-    ButtonChip {
-        x: parent.width - page_padding - self.width - 86px;
-        y: 42px;
-        label: "Clear completed";
-        icon_name: "trash";
-        enabled: !root.busy;
-        clicked => { root.clear_completed(); }
-    }
+            if (root.status != "") : Text {
+                text: "·  " + root.status;
+                color: #8A8A96;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+                font-family: Theme.ui_font;
+            }
 
-    if (root.status != "") : Text {
-        x: page_padding;
-        y: 100px;
-        width: content_width;
-        text: root.status;
-        color: Theme.text_mute;
-        font-size: 11.5px;
-        font-family: Theme.ui_font;
-        overflow: elide;
+            Rectangle { horizontal-stretch: 1; }
+
+            Text {
+                text: root.count_label;
+                color: #8A8A96;
+                font-size: 12px;
+                vertical-alignment: center;
+                font-family: Theme.mono_font;
+            }
+        }
+
+        // Row divider
+        Rectangle {
+            x: 0px;
+            y: 58px;
+            width: parent.width;
+            height: 1px;
+            background: #1A1A20;
+        }
+
+        // Bottom row (53px): filter transfers (/) + segmented status tabs + Clear completed + Add transfer
+        HorizontalLayout {
+            x: 0px;
+            y: 59px;
+            width: parent.width;
+            height: 53px;
+            padding-left: root.compact ? 12px : page_padding;
+            padding-right: root.compact ? 12px : page_padding;
+            spacing: root.compact ? 6px : 8px;
+
+            // Collapsible search: folds to 36×36 icon button in compact unless actively searching
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: (root.compact && !root.compact_searching) ? 0 : 1;
+                min-width: (root.compact && !root.compact_searching) ? 36px : (root.compact ? 0px : 160px);
+                max-width: (root.compact && !root.compact_searching) ? 36px : (root.compact ? 9999px : 340px);
+
+                Rectangle {
+                    height: 36px;
+                    background: transparent;
+
+                    transfers-search := SearchField {
+                        visible: !root.compact || root.compact_searching;
+                        width: parent.width;
+                        height: 36px;
+                        text <=> root.query;
+                        placeholder: "Filter transfers…";
+                        shortcut: root.compact ? "" : "/";
+                        edited => { root.query_changed(); }
+                    }
+
+                    // Close button inside expanded compact search
+                    if (root.compact && root.compact_searching) : Rectangle {
+                        x: parent.width - 30px;
+                        y: 6px;
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 5px;
+                        background: cs-close-t.has-hover ? #24242C : transparent;
+
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: "close";
+                            icon_size: 12px;
+                            tint: cs-close-t.has-hover ? #EDEDF2 : #8A8A96;
+                        }
+
+                        cs-close-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.query = "";
+                                root.query_changed();
+                                transfers-search.blur();
+                                root.compact_searching = false;
+                            }
+                        }
+                    }
+
+                    // Collapsed 36×36 search icon trigger in compact mode
+                    if (root.compact && !root.compact_searching) : Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: cs-open-t.has-hover ? #343440 : #26262E;
+                        background: cs-open-t.has-hover ? #1A1A21 : #121217;
+
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: "search";
+                            icon_size: 15px;
+                            tint: cs-open-t.has-hover ? #EDEDF2 : #9A9AA6;
+                        }
+
+                        cs-open-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.compact_searching = true;
+                                transfers-search.focus_input();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Segmented status tablist (hidden while compact search is expanded; stretches in compact)
+            if (!root.compact || !root.compact_searching) : VerticalLayout {
+                alignment: center;
+                horizontal-stretch: root.compact ? 1 : 0;
+
+                Rectangle {
+                    height: 36px;
+                    min-width: root.compact ? 0px : status-tabs.preferred-width;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: #26262E;
+                    background: #121217;
+
+                    status-tabs := HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        height: parent.height;
+
+                        for tab in [
+                            { idx: 0, label: "All", short_label: "All", count: root.total_count },
+                            { idx: 1, label: "Active", short_label: "Active", count: root.active_count },
+                            { idx: 2, label: "Completed", short_label: "Done", count: root.completed_count },
+                            { idx: 3, label: "Failed", short_label: "Failed", count: root.failed_count },
+                        ] : tab-pill := Rectangle {
+                            property <bool> is_on: root.filter_tab == tab.idx;
+                            horizontal-stretch: root.compact ? 1 : 0;
+                            height: 28px;
+                            min-width: root.compact ? 0px : st-row.preferred-width;
+                            border-radius: 5px;
+                            background: self.is_on ? #24242C : (st-t.has-hover ? #ffffff08 : transparent);
+
+                            st-row := HorizontalLayout {
+                                alignment: center;
+                                padding-left: root.compact ? 6px : 12px;
+                                padding-right: root.compact ? 6px : 12px;
+                                spacing: root.compact ? 5px : 6px;
+                                height: parent.height;
+
+                                Text {
+                                    text: root.compact ? tab.short_label : tab.label;
+                                    color: tab-pill.is_on ? #EDEDF2 : #9A9AA6;
+                                    font-size: 13px;
+                                    font-weight: tab-pill.is_on ? 600 : 500;
+                                    vertical-alignment: center;
+                                    font-family: Theme.ui_font;
+                                }
+
+                                Text {
+                                    text: "\{tab.count}";
+                                    color: tab-pill.is_on ? #A78BFA : #7E7E8A;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                    font-family: Theme.mono_font;
+                                }
+                            }
+
+                            st-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.filter_tab = tab.idx; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!root.compact) : Rectangle { horizontal-stretch: 1; }
+
+            if (root.compact) : VerticalLayout {
+                alignment: center;
+                Rectangle { width: 1px; height: 20px; background: #26262E; }
+            }
+
+            // Clear completed button (36×36 icon-only in compact, full labelled pill otherwise)
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 36px;
+                    width: root.compact ? 36px : cc-row.preferred-width;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: cc-t.has-hover && !root.busy ? #343440 : #26262E;
+                    background: cc-t.has-hover && !root.busy ? #1A1A21 : #121217;
+                    opacity: root.busy ? 0.55 : 1.0;
+
+                    if (root.compact) : Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: "trash";
+                        icon_size: 15px;
+                        tint: #E6E6EB;
+                    }
+
+                    cc-row := HorizontalLayout {
+                        visible: !root.compact;
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        height: parent.height;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon { name: "trash"; icon_size: 15px; tint: #9A9AA6; }
+                        }
+
+                        Text {
+                            text: "Clear completed";
+                            color: #E6E6EB;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            font-family: Theme.ui_font;
+                        }
+                    }
+
+                    cc-t := TouchArea {
+                        enabled: !root.busy;
+                        mouse-cursor: !root.busy ? pointer : default;
+                        clicked => { root.clear_completed(); }
+                    }
+                }
+            }
+
+            // Add transfer button (36×36 icon-only in compact, full labelled pill otherwise)
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 36px;
+                    width: root.compact ? 36px : at-row.preferred-width;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: at-t.has-hover ? #343440 : #26262E;
+                    background: at-t.has-hover ? #1A1A21 : #121217;
+
+                    if (root.compact) : Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: "plus";
+                        icon_size: 15px;
+                        tint: #E6E6EB;
+                    }
+
+                    at-row := HorizontalLayout {
+                        visible: !root.compact;
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        height: parent.height;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Icon { name: "plus"; icon_size: 15px; tint: #9A9AA6; }
+                        }
+
+                        Text {
+                            text: "Add transfer";
+                            color: #E6E6EB;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            font-family: Theme.ui_font;
+                        }
+                    }
+
+                    at-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open_add(); }
+                    }
+                }
+            }
+        }
     }
 
     ScrollView {
         x: page_padding;
-        y: 122px;
+        y: 128px;
         width: content_width;
-        height: parent.height - 146px;
+        height: parent.height - 144px;
         viewport-width: self.visible-width;
         viewport-height: max(self.visible-height, rows.preferred-height);
 
@@ -486,23 +863,10 @@ export component TransfersPage inherits Rectangle {
 
             Rectangle {
                 width: parent.width;
-                height: 44px;
-                border-top-left-radius: 10px;
-                border-top-right-radius: 10px;
                 border-width: 1px;
                 border-color: Theme.border;
-                background: Theme.surface;
-
-                Text { x: 18px; y: 15px; text: "TRANSFER"; color: Theme.text_mute; font-size: 10.5px; font-weight: 700; letter-spacing: 0.8px; font-family: Theme.ui_font; }
-            }
-
-            Rectangle {
-                width: parent.width;
-                border-width: 1px;
-                border-color: Theme.border;
-                border-bottom-left-radius: 10px;
-                border-bottom-right-radius: 10px;
-                background: Theme.surface;
+                border-radius: 12px;
+                background: Theme.panel;
                 height: transfer-list.preferred-height;
                 clip: true;
 
@@ -518,7 +882,7 @@ export component TransfersPage inherits Rectangle {
                             y: 0px;
                             width: parent.width;
                             height: parent.height;
-                            text: root.busy ? "Loading transfers..." : "No active transfers.";
+                            text: root.busy ? "Loading transfers…" : "No active transfers.";
                             color: Theme.text_dim;
                             font-size: 13px;
                             font-family: Theme.ui_font;
@@ -527,39 +891,33 @@ export component TransfersPage inherits Rectangle {
                         }
                     }
 
-                    for item[index] in root.items : TransferRow {
-                        id: item.id;
-                        file_id: item.file_id;
-                        parent_id: item.parent_id;
-                        title: item.title;
-                        progress: item.progress;
-                        meta: item.meta;
-                        status_style: item.status_style;
-                        file_available: item.file_available;
-                        last: index == root.items.length - 1;
-                        reannounce(id) => { root.reannounce(id); }
-                        cancel(id, name) => { root.cancel_requested(id, name); }
-                        go_to_file(file_id, parent_id) => { root.go_to_file(file_id, parent_id); }
+                    for item[index] in root.items : Rectangle {
+                        property <bool> matches_tab:
+                            root.filter_tab == 0 ? true :
+                            root.filter_tab == 1 ? (item.status_style == 0 || item.status_style == 1) :
+                            root.filter_tab == 2 ? (item.status_style == 2) :
+                            (item.status_style == 3);
+                        height: self.matches_tab ? 90px : 0px;
+                        clip: true;
+
+                        if (self.matches_tab) : TransferRow {
+                            width: parent.width;
+                            id: item.id;
+                            file_id: item.file_id;
+                            parent_id: item.parent_id;
+                            title: item.title;
+                            progress: item.progress;
+                            meta: item.meta;
+                            status_style: item.status_style;
+                            file_available: item.file_available;
+                            last: index == root.items.length - 1;
+                            reannounce(id) => { root.reannounce(id); }
+                            cancel(id, name) => { root.cancel_requested(id, name); }
+                            go_to_file(file_id, parent_id) => { root.go_to_file(file_id, parent_id); }
+                        }
                     }
                 }
             }
         }
-    }
-
-    if (root.add_open) : add-overlay := AddTransferOverlay {
-        width: parent.width;
-        height: parent.height;
-        magnet <=> root.magnet;
-        close => { root.close_add(); }
-        submit_magnet => { root.submit_magnet(); }
-        pick_torrent_file => { root.pick_torrent_file(); }
-    }
-
-    if (root.cancel_confirm_open) : confirm-cancel := ConfirmCancelOverlay {
-        width: parent.width;
-        height: parent.height;
-        name: root.cancel_name;
-        confirm => { root.cancel_confirm(); }
-        dismiss => { root.cancel_dismiss(); }
     }
 }

@@ -377,11 +377,11 @@ component AutoFetchRow inherits Rectangle {
     in property <bool> enabled: false;
     callback toggled(bool);
 
-    height: 42px;
-    border-radius: 8px;
+    height: 44px;
+    border-radius: 10px;
     border-width: 1px;
     border-color: Theme.border;
-    background: Theme.surface;
+    background: Theme.panel;
 
     CheckToggle {
         x: 14px;
@@ -435,8 +435,9 @@ export component MetadataSettingsPanel inherits Rectangle {
 
     background: Theme.bg;
 
-    private property <length> page_padding: self.width >= 980px ? 32px : 20px;
-    private property <length> header_bottom: 206px;
+    private property <length> page_padding: self.width >= 900px ? 32px : 20px;
+    private property <bool> compact_toolbar: self.width < 860px;
+    private property <length> header_bottom: compact_toolbar ? 248px : 202px;
     private property <bool> tv_open: true;
     private property <bool> movie_open: true;
 
@@ -460,7 +461,7 @@ export component MetadataSettingsPanel inherits Rectangle {
     Text {
         x: page_padding;
         y: 60px;
-        width: parent.width - page_padding * 2 - 170px;
+        width: parent.width - page_padding * 2 - (root.width >= 560px ? 168px : 0px);
         text: root.status == "" ? "Match your files with TMDB / TVMaze · " + total_count + " items catalogued" : root.status;
         color: Theme.text_dim;
         font-size: 12.5px;
@@ -470,11 +471,11 @@ export component MetadataSettingsPanel inherits Rectangle {
 
     stats := Rectangle {
         x: parent.width - page_padding - self.width;
-        y: 24px;
-        width: 160px;
+        y: 22px;
+        width: 156px;
         height: 46px;
         background: transparent;
-        opacity: root.width < 860px ? 0 : 1;
+        opacity: root.width < 560px ? 0 : 1;
 
         Text {
             x: 0px;
@@ -501,22 +502,21 @@ export component MetadataSettingsPanel inherits Rectangle {
         }
     }
 
-    toolbar := Rectangle {
+    // Responsive toolbar: single row on wide viewports, wraps cleanly to 2 rows below 860px so Fetch Metadata never overflows
+    if !root.compact_toolbar : HorizontalLayout {
         x: page_padding;
         y: 148px;
         width: parent.width - page_padding * 2;
         height: 34px;
-        background: transparent;
+        spacing: 8px;
 
         filter-segment := Rectangle {
-            x: 0px;
-            y: 0px;
             width: all-chip.width + tv-chip.width + mv-chip.width + 14px;
             height: 34px;
             border-radius: 8px;
             border-width: 1px;
             border-color: Theme.border;
-            background: Theme.surface;
+            background: Theme.panel;
 
             all-chip := SegmentedChip {
                 x: 3px;
@@ -543,43 +543,133 @@ export component MetadataSettingsPanel inherits Rectangle {
             }
         }
 
-        hide-chip := ButtonChip {
-            x: filter-segment.width + 10px;
-            y: 1px;
-            height: 32px;
-            label: "Hide Matched";
-            icon_name: "check";
-            active: root.hide_matched;
-            clicked => { root.hide_matched = !root.hide_matched; root.criteria_changed(); }
+        VerticalLayout {
+            alignment: center;
+            ButtonChip {
+                height: 32px;
+                label: "Hide Matched";
+                icon_name: "check";
+                active: root.hide_matched;
+                clicked => { root.hide_matched = !root.hide_matched; root.criteria_changed(); }
+            }
         }
 
-        select-chip := ButtonChip {
-            x: hide-chip.x + hide-chip.width + 8px;
-            y: 1px;
-            height: 32px;
-            label: "Select Unmatched";
-            clicked => { root.select_unmatched(); }
+        VerticalLayout {
+            alignment: center;
+            ButtonChip {
+                height: 32px;
+                label: "Select Unmatched";
+                clicked => { root.select_unmatched(); }
+            }
         }
 
-        clear-chip := ButtonChip {
-            x: select-chip.x + select-chip.width + 8px;
-            y: 1px;
-            height: 32px;
-            label: "Clear Selection";
-            clicked => { root.clear_selection(); }
+        VerticalLayout {
+            alignment: center;
+            ButtonChip {
+                height: 32px;
+                label: "Clear Selection";
+                clicked => { root.clear_selection(); }
+            }
         }
 
-        fetch-chip := ButtonChip {
-            x: clear-chip.x + clear-chip.width + 8px;
-            y: 1px;
-            height: 32px;
-            label: root.busy ? "Fetching..." : "Fetch Metadata";
-            icon_name: "refresh";
-            primary: true;
-            enabled: root.selected_count > 0 && !root.busy;
-            clicked => { root.fetch_metadata(); }
+        Rectangle { horizontal-stretch: 1; }
+
+        VerticalLayout {
+            alignment: center;
+            ButtonChip {
+                height: 32px;
+                label: root.busy ? "Fetching…" : "Fetch Metadata";
+                icon_name: "refresh";
+                primary: true;
+                enabled: root.selected_count > 0 && !root.busy;
+                clicked => { root.fetch_metadata(); }
+            }
+        }
+    }
+
+    if root.compact_toolbar : VerticalLayout {
+        x: page_padding;
+        y: 148px;
+        width: parent.width - page_padding * 2;
+        height: 78px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            height: 34px;
+            spacing: 8px;
+
+            Rectangle {
+                width: c-all-chip.width + c-tv-chip.width + c-mv-chip.width + 14px;
+                height: 34px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.panel;
+
+                c-all-chip := SegmentedChip {
+                    x: 3px; y: 4px; label: "All Media"; active: root.filter_index == 0;
+                    clicked => { root.filter_index = 0; root.criteria_changed(); }
+                }
+                c-tv-chip := SegmentedChip {
+                    x: c-all-chip.width + 5px; y: 4px; label: "TV Shows"; active: root.filter_index == 1;
+                    clicked => { root.filter_index = 1; root.criteria_changed(); }
+                }
+                c-mv-chip := SegmentedChip {
+                    x: c-all-chip.width + c-tv-chip.width + 7px; y: 4px; label: "Movies"; active: root.filter_index == 2;
+                    clicked => { root.filter_index = 2; root.criteria_changed(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                ButtonChip {
+                    height: 32px;
+                    label: "Hide Matched";
+                    icon_name: "check";
+                    active: root.hide_matched;
+                    clicked => { root.hide_matched = !root.hide_matched; root.criteria_changed(); }
+                }
+            }
+
+            Rectangle { horizontal-stretch: 1; }
         }
 
+        HorizontalLayout {
+            height: 34px;
+            spacing: 8px;
+
+            VerticalLayout {
+                alignment: center;
+                ButtonChip {
+                    height: 32px;
+                    label: "Select Unmatched";
+                    clicked => { root.select_unmatched(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                ButtonChip {
+                    height: 32px;
+                    label: "Clear Selection";
+                    clicked => { root.clear_selection(); }
+                }
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            VerticalLayout {
+                alignment: center;
+                ButtonChip {
+                    height: 32px;
+                    label: root.busy ? "Fetching…" : "Fetch Metadata";
+                    icon_name: "refresh";
+                    primary: true;
+                    enabled: root.selected_count > 0 && !root.busy;
+                    clicked => { root.fetch_metadata(); }
+                }
+            }
+        }
     }
 
     AutoFetchRow {
@@ -617,10 +707,10 @@ export component MetadataSettingsPanel inherits Rectangle {
                 if (root.tv_open) : tv-box := Rectangle {
                     width: parent.width;
                     height: tv-list.preferred-height;
-                    border-radius: 10px;
+                    border-radius: 12px;
                     border-width: 1px;
                     border-color: Theme.border;
-                    background: Theme.surface;
+                    background: Theme.panel;
                     clip: true;
 
                     tv-list := VerticalLayout {
@@ -666,10 +756,10 @@ export component MetadataSettingsPanel inherits Rectangle {
                 if (root.movie_open) : movie-box := Rectangle {
                     width: parent.width;
                     height: movie-list.preferred-height;
-                    border-radius: 10px;
+                    border-radius: 12px;
                     border-width: 1px;
                     border-color: Theme.border;
-                    background: Theme.surface;
+                    background: Theme.panel;
                     clip: true;
 
                     movie-list := VerticalLayout {

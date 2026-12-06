@@ -10,7 +10,9 @@ export component PlayerPage inherits FocusScope {
     in property <PlayerSettingsValues> settings_values: PlayerSettingsDefaults.values;
     in property <string> settings_error;
     in-out property <bool> settings_open: false;
-    private property <int> settings_section: 0;
+    in-out property <int> settings_section: 0;
+    in-out property <bool> subtitle_open: false;
+    in-out property <bool> audio_open: false;
     callback setting_number(string, float);
     callback setting_text(string, string);
     callback setting_flag(string, bool);
@@ -73,6 +75,8 @@ export component PlayerPage inherits FocusScope {
     in-out property <bool> controls_visible: true;
     in-out property <bool> playlist_open: false;
     property <bool> cursor_hidden: !root.controls_visible && !root.playlist_open && !root.settings_open;
+    private property <length> drawer_width: min(380px, max(280px, root.width * 38 / 100));
+    private property <length> stage_width: root.settings_open ? max(320px, root.width - root.drawer_width) : root.width;
 
     changed cursor_hidden => {
         root.cursor_hidden_changed(self.cursor_hidden);
@@ -200,7 +204,7 @@ export component PlayerPage inherits FocusScope {
     video := Image {
         x: 0px;
         y: 0px;
-        width: parent.width;
+        width: root.stage_width;
         height: parent.height;
         source: root.texture;
         image-fit: contain;
@@ -209,7 +213,7 @@ export component PlayerPage inherits FocusScope {
     video-touch := TouchArea {
         x: 0px;
         y: 0px;
-        width: parent.width;
+        width: root.stage_width;
         height: parent.height;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.move) {
@@ -235,17 +239,17 @@ export component PlayerPage inherits FocusScope {
     }
 
     subtitle-box := Rectangle {
-        visible: root.subtitle_render_mode == 1 && root.subtitle_text != "";
-        x: max(24px, (parent.width - self.width) / 2);
+        visible: root.subtitle_render_mode == 1 && root.subtitle_text != "" && root.settings_values.sub_scale > 0;
+        x: max(24px, (root.stage_width - self.width) / 2);
         y: max(
             8px,
             min(
-                parent.height - self.height - 4px,
+                parent.height - self.height - (root.controls_visible ? 104px : 24px),
                 8px + max(0px, parent.height - self.height - 32px) * clamp(root.settings_values.sub_position, 0, 100) / 100
                     + 20px * max(0, clamp(root.settings_values.sub_position, 0, 115) - 100) / 15
             )
         );
-        width: min(subtitle-content.preferred-width + 32px, parent.width - 48px);
+        width: min(subtitle-content.preferred-width + 32px, root.stage_width - 48px);
         height: subtitle-content.preferred-height + 16px;
         border-radius: 4px;
         background: root.settings_values.sub_background_enabled ? root.settings_values.sub_background : transparent;
@@ -256,7 +260,7 @@ export component PlayerPage inherits FocusScope {
             width: parent.width - 32px;
             text: root.subtitle_text;
             color: root.settings_values.sub_color;
-            font-size: 22px * root.settings_values.sub_scale;
+            font-size: 22px * max(0.5, root.settings_values.sub_scale);
             font-family: root.settings_values.sub_font;
             horizontal-alignment: center;
             wrap: word-wrap;
@@ -265,10 +269,10 @@ export component PlayerPage inherits FocusScope {
 
     skip-actions := PlayerSkipActions {
         visible: root.show_skip_buttons && !root.playlist_open && !controls.menus_open && !root.settings_open;
-        x: max(16px, parent.width - self.width - 32px);
-        y: max(16px, subtitle-box.visible
-            ? subtitle-box.y - self.height - 16px
-            : parent.height - controls.height - self.height - 24px);
+        property <length> base_y: parent.height - controls.height - self.height - 24px;
+        property <bool> sub_overlaps: subtitle-box.visible && subtitle-box.y > parent.height * 0.5 && subtitle-box.y < self.base_y + self.height + 12px;
+        x: max(16px, root.stage_width - self.width - 32px);
+        y: max(72px, self.sub_overlaps ? subtitle-box.y - self.height - 16px : self.base_y);
         skip_label: root.skip_label;
         next_available: root.skip_next_available;
         skip => { root.focus(); root.skip_segment(); }
@@ -278,7 +282,7 @@ export component PlayerPage inherits FocusScope {
     top-bar := PlayerTopBar {
         x: 0px;
         y: 0px;
-        width: parent.width;
+        width: root.stage_width;
         title: root.title;
         controls_visible: root.controls_visible;
         settings_clicked => { if root.settings_open { root.close_settings(); } else { root.settings_open = true; } }
@@ -288,7 +292,7 @@ export component PlayerPage inherits FocusScope {
     controls := PlayerControlsBar {
         x: 0px;
         y: parent.height - self.height;
-        width: parent.width;
+        width: root.stage_width;
         controls_visible: root.controls_visible;
         changed menus_open => {
             if !self.menus_open && !root.settings_open {
@@ -365,6 +369,8 @@ export component PlayerPage inherits FocusScope {
             root.toggle_fullscreen();
         }
         playlist_open <=> root.playlist_open;
+        subtitle_open <=> root.subtitle_open;
+        audio_open <=> root.audio_open;
         toggle_playlist => {
             root.reveal_controls();
             root.playlist_open = !root.playlist_open;
@@ -372,6 +378,8 @@ export component PlayerPage inherits FocusScope {
     }
 
     playlist-overlay := PlayerPlaylistPanel {
+        width: root.stage_width;
+        height: parent.height;
         open <=> root.playlist_open;
         items: root.playlist_items;
         current_id: root.playlist_current_id;
@@ -380,29 +388,24 @@ export component PlayerPage inherits FocusScope {
         }
     }
 
-    if root.settings_open : Rectangle {
-        width: parent.width;
+    // Docked right-hand playback settings drawer (reserves drawer width so transport controls stay visible)
+    if root.settings_open : settings-panel := PlayerSettingsPanel {
+        x: root.stage_width;
+        y: 0px;
+        width: root.width - root.stage_width;
         height: parent.height;
-        // Transparent backdrop dismisses the panel without affecting playback.
-        TouchArea { clicked => { root.close_settings(); } }
-        settings-panel := PlayerSettingsPanel {
-            x: max(0px, parent.width - self.width - 16px);
-            y: 56px;
-            width: min(380px, max(0px, parent.width - 32px));
-            height: max(0px, min(self.preferred-height, parent.height - self.y - 16px));
-            section <=> root.settings_section;
-            values: root.settings_values;
-            error: root.settings_error;
-            bitmap_subtitles: root.bitmap_subtitles;
-            app_subtitles: root.subtitle_render_mode == 1;
-            close => { root.close_settings(); }
-            number_changed(key, value) => { root.setting_number(key, value); }
-            text_changed(key, value) => { root.setting_text(key, value); }
-            flag_changed(key, value) => { root.setting_flag(key, value); }
-            preset_changed(value) => { root.setting_preset(value); }
-            toggle_lock(section) => { root.settings_lock(section); }
-            reset(section) => { root.settings_reset(section); }
-        }
+        section <=> root.settings_section;
+        values: root.settings_values;
+        error: root.settings_error;
+        bitmap_subtitles: root.bitmap_subtitles;
+        app_subtitles: root.subtitle_render_mode == 1;
+        close => { root.close_settings(); }
+        number_changed(key, value) => { root.setting_number(key, value); }
+        text_changed(key, value) => { root.setting_text(key, value); }
+        flag_changed(key, value) => { root.setting_flag(key, value); }
+        preset_changed(value) => { root.setting_preset(value); }
+        toggle_lock(section) => { root.settings_lock(section); }
+        reset(section) => { root.settings_reset(section); }
     }
 
 }

@@ -238,6 +238,7 @@ pub(crate) fn install(
                 warn!("save TMDB source: {e}");
             }
             if let Some(app) = weak.upgrade() {
+                app.set_tmdb_status_tone(0);
                 app.set_tmdb_status(
                     format!(
                         "Using {} TMDB key.",
@@ -250,6 +251,7 @@ pub(crate) fn install(
                     .into(),
                 );
                 app.invoke_settings_refresh();
+                app.invoke_discover_refresh(true);
             }
         }
     });
@@ -263,10 +265,89 @@ pub(crate) fn install(
             };
             let key = app.get_tmdb_local_key().to_string();
             match cfg.set_tmdb_local_key(&key) {
-                Ok(()) => app.set_tmdb_status("Saved local TMDB key.".into()),
-                Err(e) => app.set_tmdb_status(format!("Could not save local key: {e}").into()),
+                Ok(()) => {
+                    app.set_tmdb_status_tone(1);
+                    app.set_tmdb_status("Saved local TMDB key.".into());
+                }
+                Err(e) => {
+                    app.set_tmdb_status_tone(2);
+                    app.set_tmdb_status(format!("Could not save local key: {e}").into());
+                }
             }
             app.invoke_settings_refresh();
+            app.invoke_discover_refresh(true);
+        }
+    });
+
+    app.on_tmdb_delete_local({
+        let weak = weak.clone();
+        let cfg = config.clone();
+        move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            match cfg.set_tmdb_local_key("") {
+                Ok(()) => {
+                    app.set_tmdb_local_key("".into());
+                    app.set_tmdb_status_tone(0);
+                    app.set_tmdb_status("Cleared local TMDB key.".into());
+                }
+                Err(e) => {
+                    app.set_tmdb_status_tone(2);
+                    app.set_tmdb_status(format!("Could not clear local key: {e}").into());
+                }
+            }
+            app.invoke_settings_refresh();
+            app.invoke_discover_refresh(true);
+        }
+    });
+
+    app.on_tmdb_test_key({
+        let weak = weak.clone();
+        let api = services.tmdb_api.clone();
+        let rt = rt.clone();
+        move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            if app.get_tmdb_testing() {
+                return;
+            }
+            app.set_tmdb_testing(true);
+            app.set_tmdb_status_tone(0);
+            app.set_tmdb_status("Testing active TMDB key…".into());
+            let weak = weak.clone();
+            let api = api.clone();
+            rt.spawn(async move {
+                let res = api.test_api_key().await;
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    app.set_tmdb_testing(false);
+                    match res {
+                        Ok(source) => {
+                            let msg = format!("{source} is valid and working.");
+                            app.set_tmdb_status_tone(1);
+                            app.set_tmdb_status(msg.clone().into());
+                            super::toast::show(
+                                &app,
+                                super::toast::ToastKind::Success,
+                                "TMDB key valid",
+                                msg,
+                            );
+                        }
+                        Err(err) => {
+                            let msg = format!("TMDB key test failed: {err}");
+                            app.set_tmdb_status_tone(2);
+                            app.set_tmdb_status(msg.clone().into());
+                            super::toast::show(
+                                &app,
+                                super::toast::ToastKind::Error,
+                                "TMDB key failed",
+                                err.to_string(),
+                            );
+                        }
+                    }
+                });
+            });
         }
     });
 
@@ -282,15 +363,17 @@ pub(crate) fn install(
             let value = app.get_tmdb_local_key().to_string();
             let token = cfg.oauth_token();
             if token.is_empty() {
+                app.set_tmdb_status_tone(2);
                 app.set_tmdb_status("Sign in before updating the put.io shared key.".into());
                 return;
             }
+            app.set_tmdb_status_tone(0);
             app.set_tmdb_status("Updating shared TMDB key on put.io...".into());
             let weak = weak.clone();
             let cfg = cfg.clone();
             let client = client.clone();
             rt.spawn(async move {
-                let message = match putio::config_kv::put(
+                let (tone, message) = match putio::config_kv::put(
                     &client,
                     &token,
                     putio::config_kv::TMDB_KEY,
@@ -304,16 +387,18 @@ pub(crate) fn install(
                         {
                             Ok(fresh) => {
                                 let _ = cfg.set_tmdb_putio_key(&fresh);
-                                "Updated shared TMDB key on put.io.".to_string()
+                                (1, "Updated shared TMDB key on put.io.".to_string())
                             }
-                            Err(e) => format!("Updated shared key, but refresh failed: {e}"),
+                            Err(e) => (0, format!("Updated shared key, but refresh failed: {e}")),
                         }
                     }
-                    Err(e) => format!("Could not update shared key: {e}"),
+                    Err(e) => (2, format!("Could not update shared key: {e}")),
                 };
                 let _ = weak.upgrade_in_event_loop(move |app| {
+                    app.set_tmdb_status_tone(tone);
                     app.set_tmdb_status(message.into());
                     app.invoke_settings_refresh();
+                    app.invoke_discover_refresh(true);
                 });
             });
         }
@@ -330,27 +415,31 @@ pub(crate) fn install(
                 return;
             };
             if token.is_empty() {
+                app.set_tmdb_status_tone(2);
                 app.set_tmdb_status("Sign in before deleting the put.io shared key.".into());
                 return;
             }
+            app.set_tmdb_status_tone(0);
             app.set_tmdb_status("Deleting shared TMDB key from put.io...".into());
             let weak = weak.clone();
             let cfg = cfg.clone();
             let client = client.clone();
             rt.spawn(async move {
-                let message =
+                let (tone, message) =
                     match putio::config_kv::delete(&client, &token, putio::config_kv::TMDB_KEY)
                         .await
                     {
                         Ok(()) => {
                             let _ = cfg.set_tmdb_putio_key("");
-                            "Deleted shared TMDB key from put.io.".to_string()
+                            (0, "Deleted shared TMDB key from put.io.".to_string())
                         }
-                        Err(e) => format!("Could not delete shared key: {e}"),
+                        Err(e) => (2, format!("Could not delete shared key: {e}")),
                     };
                 let _ = weak.upgrade_in_event_loop(move |app| {
+                    app.set_tmdb_status_tone(tone);
                     app.set_tmdb_status(message.into());
                     app.invoke_settings_refresh();
+                    app.invoke_discover_refresh(true);
                 });
             });
         }

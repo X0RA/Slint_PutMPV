@@ -2,15 +2,15 @@ import { Theme } from "../../theme.slint";
 import { PlayerSettingsValues } from "../../types.slint";
 
 export global PlaybackSettingsStyle {
-    out property <color> panel: #121318;
-    out property <color> border: #23252D;
-    out property <color> track: #2A2D36;
-    out property <color> field: #1A1C22;
-    out property <color> text: #ECEDF0;
-    out property <color> label: #D8DAE0;
-    out property <color> dim: #9A9DA8;
-    out property <color> muted: #6E717C;
-    out property <color> accent: #5BC8FA;
+    out property <color> panel: Theme.panel;
+    out property <color> border: Theme.border_hi;
+    out property <color> track: Theme.surface_higher;
+    out property <color> field: Theme.surface_hi;
+    out property <color> text: Theme.text;
+    out property <color> label: #d4d4df;
+    out property <color> dim: Theme.text_dim;
+    out property <color> muted: Theme.text_mute;
+    out property <color> accent: Theme.accent;
     out property <string> font: Theme.ui_font;
     out property <string> mono: Theme.mono_font;
     public pure function decimal(value: float, digits: int) -> string {

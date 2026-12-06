@@ -1,6 +1,6 @@
-import { ScrollView, Switch, TextEdit } from "std-widgets.slint";
+import { ScrollView, TextEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { SidebarSectionButton, ButtonChip, TextFieldBox, RadioRow, Dropdown } from "../components/primitives.slint";
+import { SidebarSectionButton, ButtonChip, TextFieldBox, RadioRow, Dropdown, ToggleSwitch } from "../components/primitives.slint";
 import { MetadataSettingsPanel } from "../components/settings/metadata.slint";
 import { WatchSyncSettingsPanel } from "../components/settings/watch-sync.slint";
 import { UpdateSettingsPanel } from "../components/settings/updates.slint";
@@ -66,11 +66,13 @@ component SettingsRow inherits Rectangle {
 component InfoBanner inherits Rectangle {
     in property <string> title;
     in property <string> body;
+    // 0 = warning/info (amber), 1 = success (green), 2 = error (red)
+    in property <int> tone: 0;
     height: body-layout.preferred-height;
     border-radius: 8px;
     border-width: 1px;
-    border-color: #fbbf2433;
-    background: #fbbf2410;
+    border-color: root.tone == 1 ? #4ade8044 : (root.tone == 2 ? #f8717144 : #fbbf2433);
+    background: root.tone == 1 ? #4ade8014 : (root.tone == 2 ? #f8717114 : #fbbf2410);
     body-layout := VerticalLayout {
         width: parent.width;
         padding-left: 16px;
@@ -78,8 +80,20 @@ component InfoBanner inherits Rectangle {
         padding-top: 14px;
         padding-bottom: 16px;
         spacing: 6px;
-        Text { text: root.title; color: Theme.warning; font-size: 11.5px; font-weight: 600; font-family: Theme.ui_font; }
-        Text { text: root.body; color: Theme.warning; font-size: 11.5px; font-family: Theme.ui_font; wrap: word-wrap; }
+        Text {
+            text: root.title;
+            color: root.tone == 1 ? Theme.success : (root.tone == 2 ? Theme.danger : Theme.warning);
+            font-size: 11.5px;
+            font-weight: 600;
+            font-family: Theme.ui_font;
+        }
+        Text {
+            text: root.body;
+            color: root.tone == 1 ? Theme.success_text : (root.tone == 2 ? Theme.danger : Theme.warning);
+            font-size: 11.5px;
+            font-family: Theme.ui_font;
+            wrap: word-wrap;
+        }
     }
 }
 
@@ -115,7 +129,7 @@ component DataRow inherits Rectangle {
             Text { text: root.path; color: Theme.text_mute; font-size: 10.5px; font-family: Theme.mono_font; overflow: elide; }
         }
         VerticalLayout {
-            alignment: start;
+            alignment: center;
             ButtonChip { label: "Clear"; icon_name: "trash"; danger: true; enabled: root.enabled; clicked => { root.clear(); } }
         }
     }
@@ -140,6 +154,8 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> tmdb_putio_key;
     in-out property <int> tmdb_source: 0;
     in-out property <string> tmdb_status;
+    in property <int> tmdb_status_tone: 0;
+    in property <bool> tmdb_testing: false;
 
     in-out property <[string]> sync_profile_labels;
     in-out property <int> sync_existing_index: -1;
@@ -178,8 +194,10 @@ export component SettingsPage inherits Rectangle {
     callback settings_refresh();
     callback tmdb_source_changed(source: int);
     callback tmdb_save_local();
+    callback tmdb_delete_local();
     callback tmdb_replace_putio();
     callback tmdb_delete_putio();
+    callback tmdb_test_key();
     callback sync_profile_selected(index: int);
     callback sync_refresh_profiles();
     callback sync_use_existing();
@@ -205,45 +223,67 @@ export component SettingsPage inherits Rectangle {
     sidebar := Rectangle {
         x: 0px;
         y: 0px;
-        width: 240px;
+        width: 224px;
         height: parent.height;
         background: Theme.bg;
         Rectangle { x: parent.width - 1px; width: 1px; height: parent.height; background: Theme.border; }
         VerticalLayout {
-            x: 16px;
+            x: 14px;
             y: 0px;
-            width: parent.width - 32px;
+            width: parent.width - 28px;
             height: parent.height;
             spacing: 0px;
-            padding-top: 28px;
+            padding-top: 26px;
             padding-bottom: 20px;
             VerticalLayout {
+                vertical-stretch: 0;
                 padding-left: 8px;
                 padding-right: 8px;
-                padding-bottom: 16px;
+                padding-bottom: 14px;
                 spacing: 3px;
-                Text { text: "Settings"; color: Theme.text; font-size: 22px; font-weight: 600; font-family: Theme.ui_font; }
-                Text { text: "Version " + root.app_version; color: Theme.text_mute; font-size: 11.5px; font-family: Theme.ui_font; }
+                Text { text: "Settings"; color: Theme.text; font-size: 22px; font-weight: 700; font-family: Theme.ui_font; }
+                Text { text: "Version " + root.app_version; color: Theme.text_mute; font-size: 11.5px; font-family: Theme.mono_font; }
             }
-            Rectangle { height: 1px; background: Theme.border; }
-            Rectangle { height: 12px; }
-            SidebarSectionButton { label: "Configuration"; subtitle: "Playback & TMDB metadata"; icon_name: "settings"; active: root.section == 0; clicked => { root.section = 0; root.settings_refresh(); } }
-            Rectangle { height: 2px; }
-            SidebarSectionButton { label: "Watch Sync"; subtitle: "Status & shared profiles"; icon_name: "refresh"; active: root.section == 1; clicked => { root.section = 1; root.settings_refresh(); root.sync_refresh_profiles(); } }
-            Rectangle { height: 2px; }
-            SidebarSectionButton { label: "Metadata"; subtitle: "Match files with TMDB"; icon_name: "metadata"; active: root.section == 3; clicked => { root.section = 3; root.metadata_criteria_changed(); } }
-            Rectangle { height: 2px; }
-            SidebarSectionButton { label: "Local Data"; subtitle: "Caches & stores"; icon_name: "document"; active: root.section == 2; clicked => { root.section = 2; root.settings_refresh(); } }
-            Rectangle { height: 2px; }
-            SidebarSectionButton { label: "Update"; subtitle: "Version & downloads"; icon_name: "download"; active: root.section == 4; clicked => { root.section = 4; } }
+            Rectangle { vertical-stretch: 0; height: 1px; background: Theme.border; }
+            Rectangle { vertical-stretch: 0; height: 10px; }
+            SidebarSectionButton { vertical-stretch: 0; label: "Configuration"; subtitle: "Playback & TMDB"; icon_name: "settings"; active: root.section == 0; clicked => { root.section = 0; root.settings_refresh(); } }
+            Rectangle { vertical-stretch: 0; height: 2px; }
+            SidebarSectionButton { vertical-stretch: 0; label: "Watch Sync"; subtitle: "Status & shared profiles"; icon_name: "refresh"; active: root.section == 1; clicked => { root.section = 1; root.settings_refresh(); root.sync_refresh_profiles(); } }
+            Rectangle { vertical-stretch: 0; height: 2px; }
+            SidebarSectionButton { vertical-stretch: 0; label: "Metadata"; subtitle: "Match files with TMDB"; icon_name: "metadata"; active: root.section == 3; clicked => { root.section = 3; root.metadata_criteria_changed(); } }
+            Rectangle { vertical-stretch: 0; height: 2px; }
+            SidebarSectionButton { vertical-stretch: 0; label: "Local Data"; subtitle: "Caches & stores"; icon_name: "document"; active: root.section == 2; clicked => { root.section = 2; root.settings_refresh(); } }
+            Rectangle { vertical-stretch: 0; height: 2px; }
+            Rectangle {
+                vertical-stretch: 0;
+                height: 48px;
+                background: transparent;
+                SidebarSectionButton {
+                    width: parent.width;
+                    height: parent.height;
+                    label: "Update";
+                    subtitle: "Version & downloads";
+                    icon_name: "download";
+                    active: root.section == 4;
+                    clicked => { root.section = 4; }
+                }
+                if root.update_available : Rectangle {
+                    x: parent.width - 16px;
+                    y: (parent.height - self.height) / 2;
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 3.5px;
+                    background: Theme.warning;
+                }
+            }
             Rectangle { vertical-stretch: 1; }
         }
     }
 
     if (root.section == 3) : metadata-page := MetadataSettingsPanel {
-        x: 240px;
+        x: 224px;
         y: 0px;
-        width: parent.width - 240px;
+        width: parent.width - 224px;
         height: parent.height;
         items: root.metadata_items;
         query <=> root.metadata_query;
@@ -267,9 +307,9 @@ export component SettingsPage inherits Rectangle {
     }
 
     content := ScrollView {
-        x: 240px;
+        x: 224px;
         y: 0px;
-        width: parent.width - 240px;
+        width: parent.width - 224px;
         height: parent.height;
         visible: root.section != 3;
         viewport-width: self.visible-width;
@@ -282,22 +322,33 @@ export component SettingsPage inherits Rectangle {
 
             if (root.section == 0) : config-page := SectionContainer {
                 SettingsHead { title: "Configuration"; description: "Manage general preferences, playback and TMDB metadata keys."; }
-                SettingsRow {
-                    label: "Show Watchlist tab";
-                    hint: "Keep a list of movies and TV shows on your put.io account. Hiding the tab keeps your saved list.";
-                    watchlist-toggle := Switch {
-                        accessible-label: "Show Watchlist tab";
-                        checked: root.watchlist_enabled;
-                        toggled => { root.watchlist_enabled_changed(self.checked); }
-                    }
-                }
-                Rectangle { height: 8px; }
                 Rectangle {
-                    height: playback-card.preferred-height;
-                    border-radius: 10px;
+                    height: wl-card.preferred-height;
+                    border-radius: 12px;
                     border-width: 1px;
                     border-color: Theme.border;
-                    background: Theme.surface;
+                    background: Theme.panel;
+                    clip: true;
+                    wl-card := VerticalLayout {
+                        width: parent.width;
+                        SettingsRow {
+                            label: "Show Watchlist in Discover";
+                            hint: "Saved to your put.io account. Hiding it keeps your list.";
+                            show_divider: false;
+                            watchlist-toggle := ToggleSwitch {
+                                label: "Show Watchlist in Discover";
+                                checked: root.watchlist_enabled;
+                                toggled(v) => { root.watchlist_enabled_changed(v); }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: playback-card.preferred-height;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.panel;
                     clip: true;
                     playback-card := VerticalLayout {
                         width: parent.width;
@@ -306,10 +357,10 @@ export component SettingsPage inherits Rectangle {
                         SettingsRow {
                             label: "Use an mpv.conf file";
                             hint: "Load the default mpv config location or specify your own file.";
-                            Switch {
-                                accessible-label: "Use an mpv.conf file";
+                            ToggleSwitch {
+                                label: "Use an mpv.conf file";
                                 checked: root.mpv_config_mode == 1;
-                                toggled => { root.mpv_config_mode = self.checked ? 1 : 0; root.mpv_config_dirty = true; root.mpv_config_status = "Unsaved changes"; }
+                                toggled(v) => { root.mpv_config_mode = v ? 1 : 0; root.mpv_config_dirty = true; root.mpv_config_status = "Unsaved changes"; }
                             }
                         }
                         if (root.mpv_config_mode == 1) : VerticalLayout {
@@ -326,10 +377,10 @@ export component SettingsPage inherits Rectangle {
                         SettingsRow {
                             label: "Enter mpv configuration directly";
                             hint: "Use pasted configuration instead of the file above.";
-                            Switch {
-                                accessible-label: "Enter mpv configuration directly";
+                            ToggleSwitch {
+                                label: "Enter mpv configuration directly";
                                 checked: root.mpv_config_mode == 2;
-                                toggled => { root.mpv_config_mode = self.checked ? 2 : 0; root.mpv_config_dirty = true; root.mpv_config_status = "Unsaved changes"; }
+                                toggled(v) => { root.mpv_config_mode = v ? 2 : 0; root.mpv_config_dirty = true; root.mpv_config_status = "Unsaved changes"; }
                             }
                         }
                         if (root.mpv_config_mode == 2) : VerticalLayout {
@@ -362,21 +413,20 @@ export component SettingsPage inherits Rectangle {
                             label: "Show episode skip buttons";
                             hint: "Show Skip intro, Skip recap and Next episode for TV episodes played from Media. Each action requires a click.";
                             show_divider: false;
-                            skip-toggle := Switch {
-                                accessible-label: "Show episode skip buttons";
+                            skip-toggle := ToggleSwitch {
+                                label: "Show episode skip buttons";
                                 checked: root.show_episode_skip_buttons;
-                                toggled => { root.show_episode_skip_buttons_changed(self.checked); }
+                                toggled(v) => { root.show_episode_skip_buttons_changed(v); }
                             }
                         }
                     }
                 }
-                Rectangle { height: 8px; }
                 Rectangle {
                     height: tmdb-card.preferred-height;
-                    border-radius: 10px;
+                    border-radius: 12px;
                     border-width: 1px;
                     border-color: Theme.border;
-                    background: Theme.surface;
+                    background: Theme.panel;
                     clip: true;
                     tmdb-card := VerticalLayout {
                         width: parent.width;
@@ -386,9 +436,17 @@ export component SettingsPage inherits Rectangle {
                             label: "Key source";
                             hint: "Local stays on this device. Put.io shared follows your account.";
                             HorizontalLayout {
-                                spacing: 16px;
+                                spacing: 14px;
+                                alignment: center;
                                 RadioRow { label: "Local key"; checked: root.tmdb_source == 0; clicked => { root.tmdb_source = 0; root.tmdb_source_changed(0); } }
                                 RadioRow { label: "Put.io shared key"; checked: root.tmdb_source == 1; clicked => { root.tmdb_source = 1; root.tmdb_source_changed(1); } }
+                                ButtonChip {
+                                    height: 32px;
+                                    label: root.tmdb_testing ? "Testing…" : "Test key";
+                                    icon_name: "check";
+                                    enabled: !root.tmdb_testing;
+                                    clicked => { root.tmdb_test_key(); }
+                                }
                             }
                         }
                         SettingsRow {
@@ -399,7 +457,7 @@ export component SettingsPage inherits Rectangle {
                                 alignment: center;
                                 TextFieldBox { width: 300px; placeholder: "Enter your TMDB key"; monospace: true; text <=> root.tmdb_local_key; }
                                 ButtonChip { width: replace-btn.width; label: "Save"; primary: true; center_content: true; clicked => { root.tmdb_save_local(); } }
-                                ButtonChip { icon_name: "trash"; danger: true; clicked => { root.tmdb_delete_putio(); } }
+                                ButtonChip { icon_name: "trash"; danger: true; clicked => { root.tmdb_delete_local(); } }
                             }
                         }
                         SettingsRow {
@@ -416,7 +474,7 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
                 }
-                if (root.tmdb_status != "") : InfoBanner { title: "TMDB"; body: root.tmdb_status; }
+                if (root.tmdb_status != "") : InfoBanner { title: "TMDB"; body: root.tmdb_status; tone: root.tmdb_status_tone; }
             }
 
             if (root.section == 1) : sync-page := WatchSyncSettingsPanel {
@@ -440,10 +498,10 @@ export component SettingsPage inherits Rectangle {
                 Rectangle { height: 8px; }
                 Rectangle {
                     height: data-card.preferred-height;
-                    border-radius: 10px;
+                    border-radius: 12px;
                     border-width: 1px;
                     border-color: Theme.border;
-                    background: Theme.surface;
+                    background: Theme.panel;
                     clip: true;
                     data-card := VerticalLayout {
                         spacing: 0px;

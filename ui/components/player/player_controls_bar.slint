@@ -56,8 +56,8 @@ export component PlayerControlsBar inherits Rectangle {
     // off-screen opacity layer for the bar on every video frame.
     visible: root.opacity > 0;
 
-    private property <bool> subtitle_open: false;
-    private property <bool> audio_open: false;
+    in-out property <bool> subtitle_open: false;
+    in-out property <bool> audio_open: false;
 
     animate opacity { duration: 250ms; easing: ease-out; }
 

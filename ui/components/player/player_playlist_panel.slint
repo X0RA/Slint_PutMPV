@@ -10,28 +10,29 @@ component PlaylistRow inherits Rectangle {
     callback clicked();
 
     height: 56px;
-    border-radius: Theme.radius_sm;
-    background: root.current ? #ffffff10 : (row-ta.has-hover ? #ffffff08 : transparent);
+    border-radius: 8px;
+    background: root.current ? Theme.accent_soft : (row-ta.has-hover ? #ffffff08 : transparent);
 
     VerticalLayout {
         x: 14px;
-        y: 10px;
-        width: parent.width - 28px;
+        y: 0px;
+        width: parent.width - 48px;
+        height: parent.height;
         spacing: 3px;
-        alignment: start;
+        alignment: center;
 
         Text {
             text: root.title-text;
-            color: root.current ? #f0f0f4 : #a3a3ad;
+            color: root.current ? Theme.text : Theme.text_dim;
             font-size: 13px;
-            font-weight: root.current ? 600 : 400;
+            font-weight: root.current ? 600 : 500;
             font-family: Theme.ui_font;
             overflow: elide;
         }
 
         Text {
             text: root.meta-text;
-            color: #6b6b76;
+            color: root.current ? Theme.accent_hi : Theme.text_mute;
             font-size: 11px;
             font-family: Theme.ui_font;
             overflow: elide;
@@ -42,8 +43,8 @@ component PlaylistRow inherits Rectangle {
         x: parent.width - 28px;
         y: (parent.height - self.height) / 2;
         name: "play";
-        icon_size: 14px;
-        tint: #9a9aa3;
+        icon_size: 13px;
+        tint: Theme.accent;
     }
 
     row-ta := TouchArea {
@@ -65,53 +66,48 @@ export component PlayerPlaylistPanel inherits Rectangle {
     height: 100%;
     clip: true;
     background: transparent;
-    // Closed and done animating: skip the clipped full-window layer and the
-    // faded backdrop entirely instead of compositing them every video frame.
-    visible: root.open || backdrop.opacity > 0 || panel.x < root.width;
+    visible: root.open;
 
-    backdrop := Rectangle {
+    // Transparent click-outside dismissal (leaves transport bar visible and uncluttered)
+    if root.open : TouchArea {
         width: 100%;
         height: 100%;
-        background: #000000a3;
-        opacity: root.open ? 1 : 0;
-        visible: self.opacity > 0;
-
-        backdrop-ta := TouchArea {
-            enabled: root.open;
-            clicked => {
-                root.open = false;
-            }
-        }
-
-        animate opacity {
-            duration: 140ms;
-            easing: ease-out;
-        }
+        clicked => { root.open = false; }
     }
 
-    panel := Rectangle {
-        y: 0px;
-        width: min(360px, root.width * 42 / 100);
-        height: parent.height;
-        x: root.open ? parent.width - self.width : parent.width;
-        background: #0e0e10;
+    // Compact floating popover anchored cleanly above the bottom-right transport controls
+    if root.open : panel := Rectangle {
+        width: min(340px, parent.width - 32px);
+        height: min(380px, 52px + max(1, root.items.length) * 62px + 12px);
+        x: parent.width - self.width - 20px;
+        y: max(68px, parent.height - 120px - self.height);
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.border_hi;
+        background: Theme.panel;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000099;
+        clip: true;
+
+        TouchArea {}
 
         header := Rectangle {
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: 52px;
-            background: #141416;
+            height: 44px;
+            background: Theme.side;
 
             Text {
-                x: 16px;
+                x: 14px;
                 y: 0px;
-                width: parent.width - 32px;
+                width: parent.width - 28px;
                 height: parent.height;
-                text: "Playlist";
-                color: #c8c8d0;
-                font-size: 15px;
+                text: "PLAYLIST";
+                color: Theme.text_mute;
+                font-size: 10.5px;
                 font-weight: 600;
+                letter-spacing: 0.8px;
                 font-family: Theme.ui_font;
                 vertical-alignment: center;
             }
@@ -121,23 +117,23 @@ export component PlayerPlaylistPanel inherits Rectangle {
                 y: parent.height - 1px;
                 width: parent.width;
                 height: 1px;
-                background: #25252b;
+                background: Theme.border;
             }
         }
 
         ScrollView {
             x: 0px;
-            y: 52px;
+            y: 44px;
             width: parent.width;
-            height: parent.height - 52px;
+            height: parent.height - 44px;
             viewport-width: self.visible-width;
-            viewport-height: max(self.visible-height, list-col.preferred-height + 20px);
+            viewport-height: max(self.visible-height, list-col.preferred-height + 16px);
 
             list-col := VerticalLayout {
                 x: 8px;
-                y: 10px;
+                y: 8px;
                 width: parent.width - 16px;
-                spacing: 6px;
+                spacing: 4px;
 
                 for item in root.items: PlaylistRow {
                     title-text: item.title;
@@ -148,27 +144,6 @@ export component PlayerPlaylistPanel inherits Rectangle {
                     }
                 }
             }
-        }
-
-        Rectangle {
-            x: parent.width - 1px;
-            y: 0px;
-            width: 1px;
-            height: parent.height;
-            background: #2a2a30;
-        }
-
-        Rectangle {
-            x: 0px;
-            y: parent.height - 1px;
-            width: parent.width;
-            height: 1px;
-            background: #2a2a30;
-        }
-
-        animate x {
-            duration: 180ms;
-            easing: ease-out;
         }
     }
 }

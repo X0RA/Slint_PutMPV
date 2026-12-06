@@ -37,8 +37,6 @@ const AVATAR_SIZE: &str = "w185";
 const ARTWORK_CONCURRENCY: usize = 6;
 /// Finished artwork is patched into the open show in batches this far apart.
 const ARTWORK_PATCH_DELAY: Duration = Duration::from_millis(120);
-/// Index of the "IMDb rating" slot in the 12-slot details grid.
-const IMDB_DETAIL_SLOT: usize = 9;
 
 /// One artwork download: TMDB path (or absolute URL) and the TMDB size to fetch.
 type ArtJob = (String, &'static str);
@@ -632,23 +630,27 @@ pub(crate) fn refresh_tv_show_ui(
         .collect::<Vec<_>>()
         .join(", ");
 
-    // Exactly 12 detail_items (6 per row) so columns stay aligned.
-    let detail_items = vec![
-        detail_slot("TMDB rating", rating_val),
-        detail_slot("Type", type_s),
-        detail_slot("Status", tv_status_detail_label(&details.status)),
-        detail_slot("Avg. runtime", runtime_val),
-        detail_slot("Seasons", seasons_val),
-        detail_slot("Episodes", episodes_val),
-        detail_slot("Spoken", locale_spoken),
-        detail_slot("Origin", locale_origin),
-        detail_slot("Original", original_title),
-        detail_slot("IMDb rating", imdb_val),
-        detail_slot("Language", lang_disp),
-        detail_slot("Networks", nets_label),
-    ];
+    // Only include populated fields so the details grid never shows blank holes.
+    let detail_items: Vec<TvDetailItem> = [
+        ("TMDB rating", rating_val),
+        ("IMDb rating", imdb_val),
+        ("Type", type_s),
+        ("Status", tv_status_detail_label(&details.status)),
+        ("Avg. runtime", runtime_val),
+        ("Seasons", seasons_val),
+        ("Episodes", episodes_val),
+        ("Spoken", locale_spoken),
+        ("Origin", locale_origin),
+        ("Original", original_title),
+        ("Language", lang_disp),
+        ("Networks", nets_label),
+    ]
+    .into_iter()
+    .filter(|(_, val)| !val.trim().is_empty())
+    .map(|(label, val)| detail_slot(label, val))
+    .collect();
 
-    let show_series_details = detail_items.iter().any(|i| !i.value.is_empty());
+    let show_series_details = !detail_items.is_empty();
     tv_detail_items_model.set_vec(detail_items);
     app.set_tv_show_series_details_visible(show_series_details);
 
@@ -801,11 +803,28 @@ fn render_season(
     }
     rows.sort_by_key(|(r, _)| r.ep_num);
     let (ep_rows, rows_art): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-    let first_file_id = ep_rows
-        .first()
-        .map(|r| r.file_id.clone())
-        .unwrap_or_default();
+    let hero_ep = ep_rows
+        .iter()
+        .find(|r| !r.file_id.is_empty() && !r.watched && r.progress > 0.0 && r.progress < 0.9)
+        .or_else(|| ep_rows.iter().find(|r| !r.file_id.is_empty() && !r.watched))
+        .or_else(|| ep_rows.iter().find(|r| !r.file_id.is_empty()));
+    let (first_file_id, play_label) = match hero_ep {
+        Some(ep) => {
+            let prefix = if !ep.watched && ep.progress > 0.0 && ep.progress < 0.9 {
+                "Resume"
+            } else {
+                "Play"
+            };
+            let label = match sel_sn {
+                Some(sn) => format!("{prefix} S{sn} · E{}", ep.ep_num),
+                None => format!("{prefix} E{}", ep.ep_num),
+            };
+            (ep.file_id.clone(), slint::SharedString::from(label))
+        }
+        None => (slint::SharedString::default(), slint::SharedString::from("Play")),
+    };
     app.set_tv_show_first_file_id(first_file_id);
+    app.set_tv_show_play_label(play_label);
     tv_episodes_model.set_vec(ep_rows);
     cache.rows_art = rows_art;
     jobs
@@ -822,15 +841,29 @@ fn patch_show_imdb(
     if app.get_tv_show_imdb_rating() != hero {
         app.set_tv_show_imdb_rating(hero);
     }
-    if tv_detail_items_model.row_count() > IMDB_DETAIL_SLOT {
-        let item = detail_slot(
-            "IMDb rating",
-            imdb_label(imdb_cache, &cache.show_imdb, true),
-        );
-        if tv_detail_items_model.row_data(IMDB_DETAIL_SLOT).as_ref() != Some(&item) {
-            tv_detail_items_model.set_row_data(IMDB_DETAIL_SLOT, item);
-            let visible = tv_detail_items_model.iter().any(|i| !i.value.is_empty());
-            app.set_tv_show_series_details_visible(visible);
+    let imdb_val = imdb_label(imdb_cache, &cache.show_imdb, true);
+    let existing_idx = tv_detail_items_model
+        .iter()
+        .position(|i| i.label.as_str() == "IMDb rating");
+    if imdb_val.trim().is_empty() {
+        if let Some(idx) = existing_idx {
+            tv_detail_items_model.remove(idx);
+            app.set_tv_show_series_details_visible(tv_detail_items_model.row_count() > 0);
+        }
+    } else {
+        let item = detail_slot("IMDb rating", imdb_val);
+        if let Some(idx) = existing_idx {
+            if tv_detail_items_model.row_data(idx).as_ref() != Some(&item) {
+                tv_detail_items_model.set_row_data(idx, item);
+            }
+        } else {
+            let insert_at = usize::from(
+                tv_detail_items_model
+                    .row_data(0)
+                    .is_some_and(|first| first.label.as_str() == "TMDB rating"),
+            );
+            tv_detail_items_model.insert(insert_at, item);
+            app.set_tv_show_series_details_visible(true);
         }
     }
 }

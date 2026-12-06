@@ -2,7 +2,17 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { ButtonChip, SearchField } from "../components/primitives.slint";
 
-export struct WatchlistItem { tmdb_id: int, is_tv: bool, title: string, year: string, saved: bool }
+export struct WatchlistItem {
+    tmdb_id: int,
+    is_tv: bool,
+    title: string,
+    year: string,
+    saved: bool,
+    poster: image,
+    rating: string,
+    genres: string,
+    overview: string,
+}
 
 component WatchlistRow inherits Rectangle {
     in property <WatchlistItem> item;

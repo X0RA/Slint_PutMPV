@@ -1,5 +1,6 @@
 import { Theme } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
+import { LoadingSpinner } from "../components/loading-spinner.slint";
 
 export component LoadingPage inherits Rectangle {
     in property <string> message: "Checking sign-in…";
@@ -11,69 +12,85 @@ export component LoadingPage inherits Rectangle {
     background: Theme.bg;
 
     Rectangle {
-        width: 280px;
-        height: root.error_state ? 220px : 140px;
+        width: 320px;
+        height: root.error_state ? 210px : 148px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2 - 12px;
         background: transparent;
 
-        Icon {
-            x: (parent.width - self.width) / 2;
-            y: 0px;
-            name: "putmpv";
-            icon_size: 40px;
-        }
-
-        Text {
-            y: 70px;
+        VerticalLayout {
             width: parent.width;
-            text: "PutMPV";
-            color: Theme.text;
-            font-size: 18px;
-            font-weight: 600;
-            font-family: Theme.ui_font;
-            horizontal-alignment: center;
-        }
+            spacing: 14px;
+            alignment: center;
 
-        Text {
-            y: 100px;
-            width: parent.width;
-            text: root.error_state ? root.error_message : root.message;
-            color: root.error_state ? Theme.text : Theme.text_dim;
-            font-size: 13px;
-            font-family: Theme.ui_font;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-        }
-
-        if (root.error_state) : retry-button := Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: 160px;
-            width: 140px;
-            height: 38px;
-            border-radius: 8px;
-            background: Theme.accent;
-
-            states [
-                hover when touch.has-hover : {
-                    background: Theme.accent_hi;
+            HorizontalLayout {
+                alignment: center;
+                Icon {
+                    name: "putmpv";
+                    icon_size: 48px;
                 }
-            ]
-
-            Text {
-                width: parent.width;
-                height: parent.height;
-                text: "Retry";
-                color: Theme.bg;
-                font-size: 13px;
-                font-weight: 600;
-                font-family: Theme.ui_font;
-                horizontal-alignment: center;
-                vertical-alignment: center;
             }
 
-            touch := TouchArea {
-                clicked => { root.retry(); }
+            Text {
+                text: "PutMPV";
+                color: Theme.text;
+                font-size: 18px;
+                font-weight: 700;
+                font-family: Theme.ui_font;
+                horizontal-alignment: center;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 10px;
+
+                if (!root.error_state) : VerticalLayout {
+                    alignment: center;
+                    LoadingSpinner {
+                        width: 15px;
+                        height: 15px;
+                        label: "Loading";
+                    }
+                }
+
+                Text {
+                    text: root.error_state ? root.error_message : root.message;
+                    color: root.error_state ? Theme.text : Theme.text_dim;
+                    font-size: 13.5px;
+                    font-family: Theme.ui_font;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            if (root.error_state) : HorizontalLayout {
+                alignment: center;
+                padding-top: 8px;
+
+                retry-button := Rectangle {
+                    width: 140px;
+                    height: 38px;
+                    border-radius: 8px;
+                    background: touch.has-hover ? Theme.accent_hi : Theme.accent;
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "Retry";
+                        color: Theme.bg;
+                        font-size: 13px;
+                        font-weight: 600;
+                        font-family: Theme.ui_font;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.retry(); }
+                    }
+                }
             }
         }
     }

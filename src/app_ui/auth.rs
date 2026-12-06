@@ -330,6 +330,11 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
                     if !active() {
                         return;
                     }
+                    let chars: Vec<slint::SharedString> = display
+                        .chars()
+                        .map(|c| slint::SharedString::from(c.to_string()))
+                        .collect();
+                    app.set_device_code_chars(slint::ModelRc::new(slint::VecModel::from(chars)));
                     app.set_device_code(display.into());
                     app.set_view(VIEW_CODE);
                     start_device_code_countdown(&app, deadline, active);

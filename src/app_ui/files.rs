@@ -21,7 +21,7 @@ use super::util::{format_size, format_updated};
 use super::{Services, VIEW_PLAYER};
 
 #[derive(Clone)]
-struct DisplayEntry {
+pub(crate) struct DisplayEntry {
     pub file: PutIoFile,
     pub aggregate_size: u64,
     pub folder_item_count: u64,
@@ -52,7 +52,7 @@ pub(crate) fn empty_file_item() -> FileItem {
     }
 }
 
-fn kind_for(file: &PutIoFile) -> (&'static str, &'static str) {
+pub(crate) fn kind_for(file: &PutIoFile) -> (&'static str, &'static str) {
     match file.file_type.as_str() {
         "FOLDER" => ("folder", "FOLDER"),
         "VIDEO" => ("movie", "MOVIE"),
@@ -64,7 +64,7 @@ fn kind_for(file: &PutIoFile) -> (&'static str, &'static str) {
 }
 
 #[derive(Default)]
-struct TreeIndex {
+pub(crate) struct TreeIndex {
     entries: std::collections::HashMap<u64, (DisplayEntry, u64)>,
     children: std::collections::HashMap<u64, Vec<u64>>,
     search_order: Vec<u64>,
@@ -72,7 +72,7 @@ struct TreeIndex {
 }
 
 impl TreeIndex {
-    fn build(tree: &UnifiedDirectoryTree) -> Self {
+    pub(crate) fn build(tree: &UnifiedDirectoryTree) -> Self {
         let mut index = Self::default();
         index.total_size = index.index_folder(0, &tree.root);
         index
@@ -110,7 +110,7 @@ impl TreeIndex {
         total
     }
 
-    fn path(&self, mut folder: u64) -> Vec<(u64, String)> {
+    pub(crate) fn path(&self, mut folder: u64) -> Vec<(u64, String)> {
         let mut stack = Vec::new();
         while folder != 0 {
             let Some((entry, parent)) = self.entries.get(&folder) else {
@@ -124,10 +124,16 @@ impl TreeIndex {
         stack
     }
 
-    fn entry(&self, id: u64) -> Option<(DisplayEntry, Vec<(u64, String)>)> {
+    pub(crate) fn entry(&self, id: u64) -> Option<(DisplayEntry, Vec<(u64, String)>)> {
         self.entries
             .get(&id)
             .map(|(entry, parent)| (entry.clone(), self.path(*parent)))
+    }
+
+    pub(crate) fn all_entries(&self) -> impl Iterator<Item = (&DisplayEntry, u64)> {
+        self.search_order
+            .iter()
+            .filter_map(|id| self.entries.get(id).map(|(entry, parent)| (entry, *parent)))
     }
 
     fn children(&self, folder: u64) -> Vec<DisplayEntry> {
@@ -167,7 +173,7 @@ thread_local! {
     static FILE_INDEX: std::cell::RefCell<Option<(SnapshotKey, Rc<TreeIndex>)>> = const { std::cell::RefCell::new(None) };
 }
 
-fn tree_index(tree: &UnifiedDirectoryTree) -> Rc<TreeIndex> {
+pub(crate) fn tree_index(tree: &UnifiedDirectoryTree) -> Rc<TreeIndex> {
     let key = SnapshotKey {
         revision: TREE_REVISION.load(Ordering::SeqCst),
         total_folders: tree.total_folders,
@@ -302,12 +308,36 @@ fn sort_display_rows(rows: &mut [(DisplayEntry, String)], sort: i32, descending:
                 .unwrap_or("")
                 .cmp(b.0.file.created_at.as_deref().unwrap_or(""))
         }),
+        4 => rows.sort_by(|a, b| {
+            let kind_key = |entry: &DisplayEntry| {
+                if entry.file.file_type == "FOLDER" {
+                    "folder"
+                } else {
+                    match kind_for(&entry.file).0 {
+                        "movie" | "tv" => "video",
+                        "music" => "audio",
+                        "image" => "image",
+                        _ => "file",
+                    }
+                }
+            };
+            kind_key(&a.0)
+                .cmp(kind_key(&b.0))
+                .then_with(|| a.0.file.name.to_lowercase().cmp(&b.0.file.name.to_lowercase()))
+        }),
         _ => rows.sort_by(|a, b| {
             a.0.file
-                .updated_at
+                .deleted_at
                 .as_deref()
+                .or(a.0.file.updated_at.as_deref())
                 .unwrap_or("")
-                .cmp(b.0.file.updated_at.as_deref().unwrap_or(""))
+                .cmp(
+                    b.0.file
+                        .deleted_at
+                        .as_deref()
+                        .or(b.0.file.updated_at.as_deref())
+                        .unwrap_or(""),
+                )
         }),
     }
     if descending {
@@ -315,7 +345,7 @@ fn sort_display_rows(rows: &mut [(DisplayEntry, String)], sort: i32, descending:
     }
 }
 
-fn put_to_file_item(
+pub(crate) fn put_to_file_item(
     entry: &DisplayEntry,
     location: &str,
     file_state: &std::collections::BTreeMap<String, FileStateEntry>,
@@ -323,7 +353,16 @@ fn put_to_file_item(
     let file = &entry.file;
     let is_folder = file.file_type == "FOLDER";
     let (kind, detail_kind) = kind_for(file);
-    let updated = format_updated(&file.updated_at);
+    let updated = if location == "Trash" {
+        let d = format_updated(&file.deleted_at);
+        if d.is_empty() {
+            "—".to_string()
+        } else {
+            d
+        }
+    } else {
+        format_updated(&file.updated_at)
+    };
     let (list_size, detail_size) = if is_folder {
         let s = format_size(entry.aggregate_size);
         (s.clone(), s)
@@ -444,7 +483,7 @@ fn files_playback_queue(
     Some((queue, selected.file.id))
 }
 
-fn location_text(stack: &[(u64, String)]) -> String {
+pub(crate) fn location_text(stack: &[(u64, String)]) -> String {
     stack
         .iter()
         .map(|(_, l)| l.as_str())
@@ -500,7 +539,9 @@ fn apply_trash_listing(
     app.set_has_parent(false);
     app.set_files_trash_count(trash_items.len() as i32);
     let total_size: u64 = trash_items.iter().map(|file| file.size).sum();
-    app.set_total_label(format!("TRASH · {}", format_size(total_size)).into());
+    let size_str = format_size(total_size);
+    app.set_files_size_label(size_str.as_str().into());
+    app.set_total_label(format!("TRASH · {size_str}").into());
 }
 
 fn find_trash_file(items: &[PutIoFile], id: u64) -> Option<PutIoFile> {
@@ -628,7 +669,9 @@ pub(crate) fn install(
             app.set_file_count(file_count);
             app.set_has_parent(path_stack.borrow().len() > 1);
 
-            app.set_total_label(format!("TOTAL · {}", format_size(tree.total_size)).into());
+            let size_str = format_size(tree.total_size);
+            app.set_files_size_label(size_str.as_str().into());
+            app.set_total_label(format!("TOTAL · {size_str}").into());
         }
     });
 
@@ -961,6 +1004,95 @@ pub(crate) fn install(
                 }
                 _ => {}
             }
+        }
+    });
+
+    app.on_files_trash_restore_all({
+        let weak = app.as_weak();
+        let trash_items = trash_items.clone();
+        let client = client.clone();
+        let config = config.clone();
+        let files_store = files_store.clone();
+        let tree = tree.clone();
+        let files_refreshing = files_refreshing.clone();
+        let rt = rt.clone();
+        move || {
+            let ids = trash_items
+                .read()
+                .unwrap()
+                .iter()
+                .map(|file| file.id)
+                .collect::<Vec<_>>();
+            if ids.is_empty() {
+                return;
+            }
+            let (token, generation) = super::auth::current_token_and_generation(&config);
+            if token.is_empty() {
+                return;
+            }
+            let count = ids.len();
+            let weak = weak.clone();
+            let client = client.clone();
+            let trash_items = trash_items.clone();
+            let files_store = files_store.clone();
+            let tree = tree.clone();
+            let files_refreshing = files_refreshing.clone();
+            rt.spawn(async move {
+                match putio::folders::restore_trash_files(&client, &token, &ids).await {
+                    Ok(()) => {
+                        let restored: std::collections::HashSet<u64> = ids.into_iter().collect();
+                        let still_current = super::auth::commit_if_current(generation, || {
+                            trash_items
+                                .write()
+                                .unwrap()
+                                .retain(|item| !restored.contains(&item.id));
+                        });
+                        if !still_current {
+                            return;
+                        }
+                        if !files_refreshing.swap(true, Ordering::Relaxed) {
+                            match putio::files::build_tree(client, token).await {
+                                Ok(new_tree) => {
+                                    super::auth::commit_if_current(generation, || {
+                                        if let Err(e) = files_store.write_tree(&new_tree) {
+                                            tracing::error!("write tree: {e}");
+                                        }
+                                        *tree.write().unwrap() = new_tree;
+                                        invalidate_tree_index();
+                                    });
+                                }
+                                Err(e) => warn!("tree refresh after restore-all failed: {e}"),
+                            }
+                            files_refreshing.store(false, Ordering::Relaxed);
+                        }
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            if super::auth::session_generation() != generation {
+                                return;
+                            }
+                            app.invoke_request_refresh();
+                            app.invoke_metadata_criteria_changed();
+                            app.invoke_auto_metadata_fetch_after_refresh();
+                            toast::show(
+                                &app,
+                                ToastKind::Success,
+                                "Restored all",
+                                format!("Restored {count} item{}", if count == 1 { "" } else { "s" }),
+                            );
+                        });
+                    }
+                    Err(e) => {
+                        warn!("trash restore-all failed: {e}");
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            toast::show(
+                                &app,
+                                ToastKind::Error,
+                                "Restore failed",
+                                e.to_string(),
+                            );
+                        });
+                    }
+                }
+            });
         }
     });
 

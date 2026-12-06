@@ -54,26 +54,28 @@ export component PlayerTrackDropdown inherits Rectangle {
     if (root.open) : menu := Rectangle {
         x: root.width - self.width;
         y: -self.height - 8px;
-        width: root.enable_search ? 360px : 220px;
+        width: root.enable_search ? 360px : 240px;
         height: min(root.menu_max_height, 50px + root.render_mode_height + root.content_height);
-        border-radius: 8px;
+        border-radius: 12px;
         border-width: 1px;
-        border-color: #ffffff1a;
-        background: #1a1a1c;
+        border-color: Theme.border_hi;
+        background: Theme.panel;
         drop-shadow-blur: 24px;
         drop-shadow-color: #00000099;
         clip: true;
 
         Text {
-            x: 12px;
-            y: 10px;
-            width: parent.width - 24px;
+            x: 14px;
+            y: 0px;
+            width: parent.width - 28px;
+            height: 36px;
             text: root.header;
-            color: #6b6b6b;
-            font-size: 11px;
+            color: Theme.text_mute;
+            font-size: 10.5px;
             font-family: Theme.ui_font;
             font-weight: 600;
-            letter-spacing: 0.5px;
+            letter-spacing: 0.8px;
+            vertical-alignment: center;
         }
 
         Rectangle {
@@ -81,7 +83,7 @@ export component PlayerTrackDropdown inherits Rectangle {
             y: 36px;
             width: parent.width - 12px;
             height: 1px;
-            background: #ffffff0f;
+            background: Theme.border;
         }
 
         if (root.show_render_mode) : render-mode-box := Rectangle {
@@ -188,15 +190,16 @@ export component PlayerTrackDropdown inherits Rectangle {
 
                     Text {
                         text: track.name;
-                        color: track.id == root.selected_id ? #9d8aff : #a0a0a0;
+                        color: track.id == root.selected_id ? Theme.accent_text : Theme.text;
                         font-size: 13px;
+                        font-weight: track.id == root.selected_id ? 600 : 400;
                         font-family: Theme.ui_font;
                         overflow: elide;
                     }
 
                     if (track.detail != "") : detail := Text {
                         text: track.detail;
-                        color: #6b6b6b;
+                        color: Theme.text_dim;
                         font-size: 11px;
                         font-family: Theme.ui_font;
                         overflow: elide;
