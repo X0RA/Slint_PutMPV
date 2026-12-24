@@ -8,7 +8,10 @@ export component SettingsPreview inherits Window {
     background: Theme.bg;
     in-out property <bool> show_skip_buttons: true;
     in-out property <bool> watchlist_enabled: true;
+    in-out property <bool> top_nav: true;
     SettingsPage {
+        top_nav: root.top_nav;
+        top_nav_changed(enabled) => { root.top_nav = enabled; }
         watchlist_enabled: root.watchlist_enabled;
         watchlist_enabled_changed(enabled) => { root.watchlist_enabled = enabled; }
         app_version: "Preview";

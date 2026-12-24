@@ -1,0 +1,253 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "./icons.slint";
+import { TopNavButton } from "./primitives.slint";
+import { SidebarRailItem, StorageRing } from "./sidebar.slint";
+
+component NavDivider inherits VerticalLayout {
+    alignment: center;
+
+    Rectangle {
+        width: 1px;
+        height: 20px;
+        background: Theme.border_hi;
+    }
+}
+
+// Horizontal alternative to the sidebar: same destinations, one 56px row.
+export component TopNavBar inherits Rectangle {
+    in property <int> active_view: 3;
+    in property <bool> trash_open: false;
+    in property <int> trash_count: 0;
+    in property <bool> update_available: false;
+    in property <string> storage_label: "";
+    in property <float> storage_used_fraction: 0.0;
+    in property <float> storage_trash_fraction: 0.0;
+    in property <float> storage_fill_fraction: 0.0;
+    in property <string> storage_used_size: "";
+    in property <string> storage_trash_size: "";
+    in property <string> storage_free_size: "";
+
+    callback go_media();
+    callback go_torrents();
+    callback go_discover();
+    callback open_global_search();
+    callback go_files();
+    callback go_transfers();
+    callback go_trash();
+    callback go_settings();
+    callback logout();
+
+    // Below this width the wordmark is dropped to leave room for search.
+    property <bool> roomy: self.width >= 1100px;
+
+    height: Theme.top_nav_height;
+    background: Theme.side;
+
+    // Bottom border divider
+    Rectangle {
+        x: 0px;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 4px;
+
+        VerticalLayout {
+            alignment: center;
+            Icon { name: "putmpv"; icon_size: 30px; }
+        }
+
+        if (root.roomy) : HorizontalLayout {
+            padding-left: 4px;
+            Text {
+                text: "PutMPV";
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 700;
+                font-family: Theme.ui_font;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle { width: root.roomy ? 14px : 6px; }
+        NavDivider {}
+        Rectangle { width: root.roomy ? 10px : 4px; }
+
+        VerticalLayout {
+            alignment: center;
+            TopNavButton {
+                label: "Files";
+                icon_name: "folder";
+                active: root.active_view == 3 && !root.trash_open;
+                clicked => { root.go_files(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            TopNavButton {
+                label: "Transfers";
+                icon_name: "download";
+                active: root.active_view == 5;
+                clicked => { root.go_transfers(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            TopNavButton {
+                label: "Trash";
+                icon_name: "trash";
+                active: root.active_view == 3 && root.trash_open;
+                badge: root.trash_count > 0 ? "\{root.trash_count}" : "";
+                clicked => { root.go_trash(); }
+            }
+        }
+
+        Rectangle { width: 2px; }
+        NavDivider {}
+        Rectangle { width: 2px; }
+
+        VerticalLayout {
+            alignment: center;
+            TopNavButton {
+                label: "Media";
+                icon_name: "media";
+                active: root.active_view == 4 || root.active_view == 8 || root.active_view == 10;
+                clicked => { root.go_media(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            TopNavButton {
+                label: "Torrents";
+                icon_name: "magnet";
+                active: root.active_view == 12;
+                clicked => { root.go_torrents(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            TopNavButton {
+                label: "Discover";
+                icon_name: "compass";
+                active: root.active_view == 9 || root.active_view == 11;
+                clicked => { root.go_discover(); }
+            }
+        }
+
+        // Search takes whatever width is left, and is dropped when too little remains.
+        search-slot := Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+
+            if search-slot.width >= 144px : Rectangle {
+                x: 12px;
+                y: (parent.height - self.height) / 2;
+                width: parent.width - 24px;
+                height: 34px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: search-touch.has-hover ? Theme.border_hi : Theme.border;
+                background: search-touch.has-hover ? Theme.surface_hi : Theme.surface;
+
+                Icon {
+                    x: 10px;
+                    y: (parent.height - self.height) / 2;
+                    name: "search";
+                    icon_size: 14px;
+                    tint: Theme.text_mute;
+                }
+
+                Text {
+                    x: 32px;
+                    height: parent.height;
+                    text: "Search…";
+                    color: Theme.text_mute;
+                    font-size: 12.5px;
+                    font-family: Theme.ui_font;
+                    vertical-alignment: center;
+                }
+
+                if parent.width >= 160px : Rectangle {
+                    x: parent.width - self.width - 8px;
+                    y: (parent.height - self.height) / 2;
+                    width: 26px;
+                    height: 18px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: Theme.border_hi;
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "⌘K";
+                        color: Theme.text_mute;
+                        font-size: 10px;
+                        font-family: Theme.mono_font;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                search-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open_global_search(); }
+                }
+            }
+        }
+
+        Rectangle { width: 6px; }
+
+        if (root.storage_label != "") : VerticalLayout {
+            alignment: center;
+            StorageRing {
+                tooltip_below: true;
+                storage_label: root.storage_label;
+                used_fraction: root.storage_used_fraction;
+                trash_fraction: root.storage_trash_fraction;
+                fill_fraction: root.storage_fill_fraction;
+                used_size: root.storage_used_size;
+                trash_size: root.storage_trash_size;
+                free_size: root.storage_free_size;
+            }
+        }
+
+        Rectangle { width: 6px; }
+        NavDivider {}
+        Rectangle { width: 2px; }
+
+        VerticalLayout {
+            alignment: center;
+            SidebarRailItem {
+                width: 36px;
+                height: 36px;
+                icon_name: "settings";
+                tooltip_below: true;
+                tooltip: "Settings";
+                active: root.active_view == 6;
+                dot_warning: root.update_available;
+                clicked => { root.go_settings(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            SidebarRailItem {
+                width: 36px;
+                height: 36px;
+                icon_name: "logout";
+                tooltip_below: true;
+                tooltip: "Log out";
+                clicked => { root.logout(); }
+            }
+        }
+    }
+}

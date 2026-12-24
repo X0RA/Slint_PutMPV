@@ -50,6 +50,9 @@ pub struct ConfigFile {
     pub watchlist_enabled: bool,
     #[serde(default = "default_show_episode_skip_buttons")]
     pub show_episode_skip_buttons: bool,
+    /// Navigation as a bar across the top instead of the left sidebar.
+    #[serde(default = "default_top_nav")]
+    pub top_nav: bool,
 }
 
 fn default_client_id() -> u32 {
@@ -61,6 +64,10 @@ fn default_files_sort_descending() -> bool {
 }
 
 fn default_show_episode_skip_buttons() -> bool {
+    true
+}
+
+fn default_top_nav() -> bool {
     true
 }
 
@@ -86,6 +93,7 @@ impl Default for ConfigFile {
             auto_metadata_fetch: false,
             watchlist_enabled: false,
             show_episode_skip_buttons: true,
+            top_nav: true,
         }
     }
 }
@@ -389,6 +397,33 @@ impl ConfigStore {
         write_config(&self.path, &updated)?;
         *guard = updated;
         Ok(())
+    }
+
+    pub fn top_nav(&self) -> bool {
+        self.inner.lock().unwrap().top_nav
+    }
+
+    pub fn set_top_nav(&self, enabled: bool) -> Result<()> {
+        let mut guard = self.inner.lock().unwrap();
+        let mut updated = guard.clone();
+        updated.top_nav = enabled;
+        write_config(&self.path, &updated)?;
+        *guard = updated;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn top_bar_unless_the_sidebar_was_chosen() {
+        let upgraded: ConfigFile = serde_json::from_str("{}").unwrap();
+        assert!(upgraded.top_nav);
+        assert!(ConfigFile::default().top_nav);
+        let chosen: ConfigFile = serde_json::from_str(r#"{"top_nav":false}"#).unwrap();
+        assert!(!chosen.top_nav);
     }
 }
 

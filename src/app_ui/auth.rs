@@ -158,6 +158,45 @@ fn format_countdown(remaining: Duration) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
+/// put.io's link page, with the device code filled in when there is one.
+fn device_link_url(code: &str) -> String {
+    if code.is_empty() {
+        "https://app.put.io/link".to_string()
+    } else {
+        format!("https://app.put.io/link?code={code}")
+    }
+}
+
+/// Pixels per QR module, so the code stays sharp when scaled to fit.
+const QR_SCALE: usize = 8;
+/// Blank modules scanners need around a QR code.
+const QR_QUIET: usize = 4;
+
+/// Black-on-white QR code for `data`; empty if it is too long to encode.
+fn qr_image(data: &str) -> slint::Image {
+    let Ok(code) = qrcode::QrCode::new(data) else {
+        return slint::Image::default();
+    };
+    let modules = code.width();
+    let colors = code.to_colors();
+    let side = (modules + QR_QUIET * 2) * QR_SCALE;
+    let inside = QR_QUIET..QR_QUIET + modules;
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(side as u32, side as u32);
+    for (index, pixel) in buffer.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (index % side / QR_SCALE, index / side / QR_SCALE);
+        let dark = inside.contains(&x)
+            && inside.contains(&y)
+            && colors[(y - QR_QUIET) * modules + x - QR_QUIET] == qrcode::Color::Dark;
+        let level = if dark { 0 } else { 255 };
+        *pixel = slint::Rgb8Pixel {
+            r: level,
+            g: level,
+            b: level,
+        };
+    }
+    slint::Image::from_rgb8(buffer)
+}
+
 fn stop_device_code_countdown() {
     DEVICE_CODE_TIMER.with(|timer| timer.stop());
 }
@@ -444,6 +483,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
                         .map(|c| slint::SharedString::from(c.to_string()))
                         .collect();
                     app.set_device_code_chars(slint::ModelRc::new(slint::VecModel::from(chars)));
+                    app.set_device_code_qr(qr_image(&device_link_url(&display)));
                     app.set_device_code(display.into());
                     app.set_view(VIEW_CODE);
                     start_device_code_countdown(&app, deadline, active);
@@ -546,12 +586,7 @@ pub(crate) fn install(app: &AppWindow, services: &Services, state: &UiState, rt:
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            let code = app.get_device_code().to_string();
-            let url = if code.is_empty() {
-                "https://app.put.io/link".to_string()
-            } else {
-                format!("https://app.put.io/link?code={code}")
-            };
+            let url = device_link_url(&app.get_device_code());
             if let Err(e) = open::that(&url) {
                 warn!("could not open browser: {e}");
             }
@@ -761,6 +796,26 @@ fn spawn_startup_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_page_address_carries_the_device_code() {
+        assert_eq!(
+            device_link_url("K7M4P9"),
+            "https://app.put.io/link?code=K7M4P9"
+        );
+        assert_eq!(device_link_url(""), "https://app.put.io/link");
+    }
+
+    #[test]
+    fn qr_code_has_a_quiet_zone_and_dark_modules() {
+        let image = qr_image(&device_link_url("K7M4P9"));
+        let pixels = image.to_rgb8().expect("qr pixels");
+        let side = pixels.width() as usize;
+        let at = |module: usize| pixels.as_slice()[module * QR_SCALE * side + module * QR_SCALE].r;
+        assert_eq!(pixels.height() as usize, side);
+        assert_eq!(at(0), 255, "quiet zone stays white");
+        assert_eq!(at(QR_QUIET), 0, "finder pattern starts after it");
+    }
 
     #[test]
     fn device_code_countdown_formats_minutes_and_seconds() {

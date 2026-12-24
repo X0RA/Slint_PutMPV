@@ -14,7 +14,7 @@ use super::files::{
 use super::models::UiModels;
 use super::state::UiState;
 use super::util::format_size;
-use super::{Services, VIEW_FILES};
+use super::{Services, VIEW_FILES, VIEW_TORRENTS};
 
 const MAX_MEDIA_RESULTS: usize = 20;
 const MAX_FILE_RESULTS: usize = 40;
@@ -388,8 +388,7 @@ pub(crate) fn install(
                 return;
             };
             app.set_global_search_open(false);
-            app.set_discover_tab(2);
-            app.set_view(9);
+            app.set_view(VIEW_TORRENTS);
             app.set_magnets_query(query);
             app.invoke_magnets_search();
         }

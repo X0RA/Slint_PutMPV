@@ -503,6 +503,15 @@ fn current_browse_query(app: &AppWindow, include_search: bool, page: i32) -> Dis
     query
 }
 
+/// What "Find torrents" searches for: the title, plus the release year when known.
+fn torrent_query(title: &str, year: &str) -> String {
+    if year.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title} {year}")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_item(
     entry: &CachedEntry,
@@ -566,11 +575,7 @@ fn build_item(
     }
     let subtitle = meta_parts.join(" · ");
 
-    let query = if year.is_empty() || is_tv {
-        title.to_string()
-    } else {
-        format!("{title} {year}")
-    };
+    let query = torrent_query(title, year);
     let (tint, ink) = tint_for_id(entry.tmdb_id);
 
     let poster = if entry.poster_path.is_empty() {
@@ -1016,11 +1021,7 @@ fn open_detail_modal(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let query = if year.is_empty() || is_tv {
-        title.clone()
-    } else {
-        format!("{title} {year}")
-    };
+    let query = torrent_query(&title, &year);
 
     let has_tmdb = handles.tmdb_api.active_key_source_label().is_some();
     let has_mdblist = handles.mdblist_api.active_key_source_label().is_some();
@@ -1556,11 +1557,7 @@ fn open_detail_modal(
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(", ");
-            let q = if final_year.is_empty() || is_tv {
-                final_title.clone()
-            } else {
-                format!("{final_title} {final_year}")
-            };
+            let q = torrent_query(&final_title, &final_year);
             app.set_discover_detail(DiscoverDetailItem {
                 open: true,
                 loading: false,
@@ -1846,6 +1843,13 @@ mod tests {
     use crate::metadata::tmdb::Episode;
     use crate::storage::tmdb_store::CacheEntry;
     use std::collections::HashMap;
+
+    #[test]
+    fn torrent_search_uses_the_title_and_year() {
+        assert_eq!(torrent_query("Dune", "2021"), "Dune 2021");
+        assert_eq!(torrent_query("Severance", "2022"), "Severance 2022");
+        assert_eq!(torrent_query("Untitled", ""), "Untitled");
+    }
 
     #[test]
     fn unchosen_provider_follows_the_configured_keys() {

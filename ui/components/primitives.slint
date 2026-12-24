@@ -5,12 +5,14 @@ export component TopNavButton inherits Rectangle {
     in property <string> label;
     in property <string> icon_name;
     in property <bool> active: false;
+    in property <string> badge: "";
     callback clicked();
 
     height: 34px;
-    border-radius: 7px;
+    border-radius: 8px;
     background: active ? Theme.accent_soft : transparent;
-    width: label-text.preferred-width + 42px;
+    width: label-text.preferred-width + 42px
+        + (root.badge == "" ? 0px : badge-box.width + 6px);
 
     states [
         hover when touch.has-hover : {
@@ -36,7 +38,30 @@ export component TopNavButton inherits Rectangle {
         font-family: Theme.ui_font;
     }
 
+    badge-box := Rectangle {
+        visible: root.badge != "";
+        x: label-text.x + label-text.preferred-width + 6px;
+        y: (parent.height - self.height) / 2;
+        width: max(19px, badge-text.preferred-width + 12px);
+        height: 19px;
+        border-radius: 9.5px;
+        background: #a78bfa24;
+
+        badge-text := Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.badge;
+            color: Theme.accent_hi;
+            font-size: 10.5px;
+            font-weight: 600;
+            font-family: Theme.mono_font;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
     touch := TouchArea {
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }

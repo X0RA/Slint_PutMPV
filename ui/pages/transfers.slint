@@ -475,7 +475,6 @@ export component TransfersPage inherits FocusScope {
     in property <[TransferItem]> items;
     in property <bool> busy: false;
     in property <string> status: "";
-    in property <string> count_label: "0 transfers";
     in property <int> total_count: 0;
     in property <int> active_count: 0;
     in property <int> completed_count: 0;
@@ -498,6 +497,7 @@ export component TransfersPage inherits FocusScope {
 
     private property <bool> compact: self.width <= 840px;
     private property <bool> compact_searching: false;
+    private property <length> header_bar_height: root.compact && root.status != "" ? 88px : 64px;
     private property <length> page_padding: root.width < 900px ? 20px : 28px;
     private property <length> content_width: root.width - page_padding * 2;
     private property <int> filter_tab: 0; // 0 = All, 1 = Active, 2 = Completed, 3 = Failed
@@ -534,68 +534,34 @@ export component TransfersPage inherits FocusScope {
         triggered => { root.refresh(); }
     }
 
-    // Flush full-width 112px two-row header bar
+    // One toolbar row. The navigation already names the page.
     Rectangle {
         x: 0px;
         y: 0px;
         width: parent.width;
-        height: 112px;
+        height: root.header_bar_height;
         background: #0B0B0F;
 
-        // Top row (58px): title + status + right mono count
+        // Narrow windows have no room beside the buttons, so messages get their own line.
+        if (root.compact && root.status != "") : Text {
+            x: 12px;
+            y: 58px;
+            width: parent.width - 24px;
+            height: 22px;
+            text: root.status;
+            color: #8A8A96;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+            font-family: Theme.ui_font;
+        }
+
+        // Toolbar: filter transfers (/) + segmented status tabs + Clear completed + Add transfer
         HorizontalLayout {
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: 58px;
-            padding-left: root.compact ? 16px : page_padding;
-            padding-right: root.compact ? 12px : page_padding;
-            spacing: root.compact ? 8px : 12px;
-
-            Text {
-                text: "Transfers";
-                color: #EDEDF2;
-                font-size: root.compact ? 17px : 18px;
-                font-weight: 700;
-                vertical-alignment: center;
-                font-family: Theme.ui_font;
-            }
-
-            if (root.status != "") : Text {
-                text: "·  " + root.status;
-                color: #8A8A96;
-                font-size: 12px;
-                vertical-alignment: center;
-                overflow: elide;
-                font-family: Theme.ui_font;
-            }
-
-            Rectangle { horizontal-stretch: 1; }
-
-            Text {
-                text: root.count_label;
-                color: #8A8A96;
-                font-size: 12px;
-                vertical-alignment: center;
-                font-family: Theme.mono_font;
-            }
-        }
-
-        // Row divider
-        Rectangle {
-            x: 0px;
-            y: 58px;
-            width: parent.width;
-            height: 1px;
-            background: #1A1A20;
-        }
-
-        // Bottom row (53px): filter transfers (/) + segmented status tabs + Clear completed + Add transfer
-        HorizontalLayout {
-            x: 0px;
-            y: 59px;
-            width: parent.width;
-            height: 53px;
+            height: 64px;
             padding-left: root.compact ? 12px : page_padding;
             padding-right: root.compact ? 12px : page_padding;
             spacing: root.compact ? 6px : 8px;
@@ -742,7 +708,18 @@ export component TransfersPage inherits FocusScope {
                 }
             }
 
-            if (!root.compact) : Rectangle { horizontal-stretch: 1; }
+            // Progress and error messages from transfer actions
+            if (!root.compact) : Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.status;
+                color: #8A8A96;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+                font-family: Theme.ui_font;
+            }
 
             if (root.compact) : VerticalLayout {
                 alignment: center;
@@ -847,13 +824,21 @@ export component TransfersPage inherits FocusScope {
                 }
             }
         }
+
+        Rectangle {
+            x: 0px;
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: #1A1A20;
+        }
     }
 
     ScrollView {
         x: page_padding;
-        y: 128px;
+        y: root.header_bar_height + 16px;
         width: content_width;
-        height: parent.height - 144px;
+        height: parent.height - root.header_bar_height - 32px;
         viewport-width: self.visible-width;
         viewport-height: max(self.visible-height, rows.preferred-height);
 

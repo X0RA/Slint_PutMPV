@@ -39,6 +39,7 @@ libmpv2-sys = "4.0.1"
 glow = "0.17"
 magneto = "0.2"
 souvlaki = "0.8"
+qrcode = { version = "0.14", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"

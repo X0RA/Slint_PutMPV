@@ -72,7 +72,7 @@ component KebabMenu inherits Rectangle {
 
         if (root.trash_mode) : VerticalLayout {
             spacing: 2px;
-            MenuEntry { icon_name: "refresh"; label: "Restore"; clicked => { root.action("restore", root.item_id); } }
+            MenuEntry { icon_name: "restore"; label: "Restore"; clicked => { root.action("restore", root.item_id); } }
             MenuEntry { icon_name: "trash"; label: "Delete permanently"; danger: true; clicked => { root.action("delete", root.item_id); } }
         }
 
@@ -433,10 +433,6 @@ export component FilesPage inherits FocusScope {
     in property <[FileItem]> items;
     in property <[PathSegment]> path_segments;
     in property <bool> has_parent;
-    in property <int> folder_count;
-    in property <int> file_count;
-    in property <string> total_label;
-    in property <string> size_label;
     in property <bool> detail_open;
     in property <FileItem> detail_item;
     in-out property <string> query;
@@ -500,7 +496,9 @@ export component FilesPage inherits FocusScope {
     private property <length> sort_menu_anchor_x: 0px;
     private property <length> page_padding: self.width >= 900px ? 28px : 20px;
     private property <bool> detail_docked: self.width >= 900px;
-    private property <length> header_height: 128px;
+    private property <bool> show_breadcrumb: !root.trash_open && root.path_segments.length > 0;
+    private property <length> header_bar_height: root.show_breadcrumb ? 100px : 64px;
+    private property <length> header_height: root.header_bar_height + 16px;
     private property <length> content_width: self.width - page_padding * 2 - (detail_open && !trash_open && detail_docked ? 344px : 0px);
     private property <int> grid_columns: content_width >= 960px ? 4 : (content_width >= 660px ? 3 : 2);
     private property <length> grid_gap: 12px;
@@ -536,261 +534,20 @@ export component FilesPage inherits FocusScope {
     private property <length> context_menu_x: 0px;
     private property <length> context_menu_y: 0px;
 
-    // Flush full-width 112px two-row header bar
+    // One toolbar row, plus breadcrumbs inside subfolders. The navigation already names the page.
     header-bar := Rectangle {
         x: 0px;
         y: 0px;
         width: parent.width;
-        height: 112px;
+        height: root.header_bar_height;
         background: #0B0B0F;
 
-        // Top row (58px): title + refresh + inline breadcrumb + right mono summary
-        HorizontalLayout {
+        // Toolbar: filter input (/) + sort + list/grid + refresh + right actions
+        toolbar := HorizontalLayout {
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: 58px;
-            padding-left: root.compact ? 16px : page_padding;
-            padding-right: root.compact ? 12px : page_padding;
-            spacing: root.compact ? 8px : 12px;
-
-            // Title (clickable root link on Files, static heading on Trash)
-            Rectangle {
-                width: title-text.preferred-width;
-                height: parent.height;
-                background: transparent;
-
-                title-text := Text {
-                    width: parent.width;
-                    height: parent.height;
-                    text: root.trash_open ? "Trash" : "Your Files";
-                    color: !root.trash_open && title-t.has-hover ? Theme.accent_text : #EDEDF2;
-                    font-size: root.compact ? 17px : 18px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                    font-family: Theme.ui_font;
-                }
-
-                title-t := TouchArea {
-                    enabled: !root.trash_open;
-                    mouse-cursor: !root.trash_open ? pointer : default;
-                    clicked => {
-                        root.dismiss_search_focus();
-                        root.path_expanded = false;
-                        root.go_root();
-                    }
-                }
-            }
-
-            // Refresh icon button (40×40 full, 36×36 compact)
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: root.compact ? 36px : 40px;
-                    height: root.compact ? 36px : 40px;
-                    border-radius: 8px;
-                    background: hdr-ref-t.has-hover ? #121217 : transparent;
-
-                    Icon {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        name: "refresh";
-                        icon_size: 16px;
-                        tint: hdr-ref-t.has-hover ? #EDEDF2 : #9A9AA6;
-                    }
-
-                    hdr-ref-t := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.dismiss_search_focus();
-                            root.refresh_requested();
-                        }
-                    }
-                }
-            }
-
-            // Vertical divider + inline breadcrumbs when inside a subfolder
-            if (!root.trash_open && root.path_segments.length > 0) : VerticalLayout {
-                alignment: center;
-                Rectangle { width: 1px; height: 24px; background: #2A2A33; }
-            }
-
-            if (!root.trash_open && root.path_segments.length > 0) : breadcrumb-row := Rectangle {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                height: parent.height;
-                background: transparent;
-                clip: true;
-
-                HorizontalLayout {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-                    alignment: start;
-                    spacing: root.compact ? 4px : 6px;
-
-                    // Compact "…" toggle button to expand hidden ancestor folders
-                    if (root.compact && root.path_segments.length > 1 && !root.path_expanded) : VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            height: 28px;
-                            width: more-t.preferred-width + 16px;
-                            border-radius: 6px;
-                            background: more-touch.has-hover ? #22222B : #17171D;
-
-                            more-t := Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: "…";
-                                color: more-touch.has-hover ? #EDEDF2 : #9A9AA6;
-                                font-size: 14px;
-                                letter-spacing: 1px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                font-family: Theme.ui_font;
-                            }
-
-                            more-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.dismiss_search_focus();
-                                    root.path_expanded = true;
-                                }
-                            }
-                        }
-                    }
-
-                    if (root.compact && root.path_segments.length > 1 && !root.path_expanded) : Rectangle {
-                        width: 14px;
-                        height: parent.height;
-                        Icon {
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            name: "chevron-right";
-                            icon_size: 14px;
-                            tint: #5A5A66;
-                        }
-                    }
-
-                    for segment[index] in root.path_segments : HorizontalLayout {
-                        spacing: root.compact ? 4px : 6px;
-                        height: parent.height;
-
-                        if (index > 0 && (!root.compact || root.path_expanded)) : Rectangle {
-                            width: 14px;
-                            height: parent.height;
-                            Icon {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                name: "chevron-right";
-                                icon_size: 14px;
-                                tint: #5A5A66;
-                            }
-                        }
-
-                        // Ancestor segment: plain subtle link (hidden behind "…" in compact unless expanded)
-                        if (index < root.path_segments.length - 1 && (!root.compact || root.path_expanded)) : Rectangle {
-                            height: parent.height;
-                            width: min(root.compact ? 120px : 280px, anc-t.preferred-width);
-                            background: transparent;
-
-                            anc-t := Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: segment.name;
-                                color: anc-touch.has-hover ? #EDEDF2 : #9A9AA6;
-                                font-size: 14px;
-                                font-weight: 400;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                font-family: Theme.ui_font;
-                            }
-
-                            anc-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.dismiss_search_focus();
-                                    root.path_expanded = false;
-                                    root.go_to_path(index);
-                                }
-                            }
-                        }
-
-                        // Current folder segment: accent pill matching page-headers.html
-                        if (index == root.path_segments.length - 1) : VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                height: 30px;
-                                width: min(root.compact ? 220px : 320px, cur-t.preferred-width + 20px);
-                                border-radius: 7px;
-                                border-width: 1px;
-                                border-color: #A78BFA80;
-                                background: #A78BFA24;
-
-                                cur-t := Text {
-                                    x: 10px;
-                                    width: parent.width - 20px;
-                                    height: parent.height;
-                                    text: segment.name;
-                                    color: #C4B5FD;
-                                    font-size: 14px;
-                                    font-weight: 500;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    font-family: Theme.ui_font;
-                                }
-
-                                if (root.compact && root.path_expanded) : TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.path_expanded = false; }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (root.trash_open || root.path_segments.length == 0) : Rectangle { horizontal-stretch: 1; }
-
-            Text {
-                horizontal-stretch: 0;
-                text: root.compact
-                    ? (root.trash_open
-                        ? ("\{root.items.length} " + (root.items.length == 1 ? "item" : "items"))
-                        : (file_count > 0 && folder_count == 0
-                            ? ("\{file_count} " + (file_count == 1 ? "file" : "files"))
-                            : (folder_count > 0 && file_count == 0
-                                ? ("\{folder_count} " + (folder_count == 1 ? "folder" : "folders"))
-                                : ("\{root.items.length} " + (root.items.length == 1 ? "item" : "items")))))
-                    : (root.trash_open
-                        ? ("\{root.items.length} " + (root.items.length == 1 ? "item" : "items")
-                            + (root.size_label != "" ? " · " + root.size_label : ""))
-                        : ("\{folder_count} " + (folder_count == 1 ? "folder" : "folders")
-                            + " · \{file_count} " + (file_count == 1 ? "file" : "files")
-                            + (root.size_label != "" ? " · " + root.size_label : "")));
-                color: #8A8A96;
-                font-size: 12px;
-                vertical-alignment: center;
-                font-family: Theme.mono_font;
-            }
-        }
-
-        // Row divider
-        Rectangle {
-            x: 0px;
-            y: 58px;
-            width: parent.width;
-            height: 1px;
-            background: #1A1A20;
-        }
-
-        // Bottom row (53px): filter input (/) + sort + list/grid + right actions
-        toolbar := HorizontalLayout {
-            x: 0px;
-            y: 59px;
-            width: parent.width;
-            height: 53px;
+            height: 64px;
             padding-left: root.compact ? 12px : page_padding;
             padding-right: root.compact ? 12px : page_padding;
             spacing: root.compact ? 6px : 8px;
@@ -926,6 +683,37 @@ export component FilesPage inherits FocusScope {
                 }
             }
 
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: ref-t.has-hover ? #343440 : #26262E;
+                    background: ref-t.has-hover ? #1A1A21 : #121217;
+                    accessible-role: button;
+                    accessible-label: "Refresh";
+                    accessible-action-default => { root.refresh_requested(); }
+
+                    Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: "refresh";
+                        icon_size: 15px;
+                        tint: ref-t.has-hover ? #EDEDF2 : #9A9AA6;
+                    }
+
+                    ref-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.dismiss_search_focus();
+                            root.refresh_requested();
+                        }
+                    }
+                }
+            }
+
             if (!root.compact) : Rectangle { horizontal-stretch: 1; }
 
             if (root.compact) : VerticalLayout {
@@ -996,7 +784,7 @@ export component FilesPage inherits FocusScope {
                     if (root.compact) : Icon {
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
-                        name: "refresh";
+                        name: "restore";
                         icon_size: 14px;
                         tint: #E6E6EB;
                     }
@@ -1010,7 +798,7 @@ export component FilesPage inherits FocusScope {
 
                         VerticalLayout {
                             alignment: center;
-                            Icon { name: "refresh"; icon_size: 14px; tint: #9A9AA6; }
+                            Icon { name: "restore"; icon_size: 14px; tint: #9A9AA6; }
                         }
 
                         Text {
@@ -1092,6 +880,183 @@ export component FilesPage inherits FocusScope {
                     }
                 }
             }
+        }
+
+        // Breadcrumbs get their own slim row, only inside a subfolder
+        if (root.show_breadcrumb) : breadcrumb-row := HorizontalLayout {
+            x: 0px;
+            y: 58px;
+            width: parent.width;
+            height: 36px;
+            padding-left: root.compact ? 12px : page_padding;
+            padding-right: root.compact ? 12px : page_padding;
+            alignment: start;
+            spacing: root.compact ? 4px : 6px;
+
+            // Root link back to the top folder
+            Rectangle {
+                width: root-t.preferred-width;
+                height: parent.height;
+
+                root-t := Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "Files";
+                    color: root-touch.has-hover ? #EDEDF2 : #9A9AA6;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                    font-family: Theme.ui_font;
+                }
+
+                root-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.dismiss_search_focus();
+                        root.path_expanded = false;
+                        root.go_root();
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 14px;
+                height: parent.height;
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: "chevron-right";
+                    icon_size: 14px;
+                    tint: #5A5A66;
+                }
+            }
+
+            // Compact "…" toggle button to expand hidden ancestor folders
+            if (root.compact && root.path_segments.length > 1 && !root.path_expanded) : VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 28px;
+                    width: more-t.preferred-width + 16px;
+                    border-radius: 6px;
+                    background: more-touch.has-hover ? #22222B : #17171D;
+
+                    more-t := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "…";
+                        color: more-touch.has-hover ? #EDEDF2 : #9A9AA6;
+                        font-size: 14px;
+                        letter-spacing: 1px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        font-family: Theme.ui_font;
+                    }
+
+                    more-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.dismiss_search_focus();
+                            root.path_expanded = true;
+                        }
+                    }
+                }
+            }
+
+            if (root.compact && root.path_segments.length > 1 && !root.path_expanded) : Rectangle {
+                width: 14px;
+                height: parent.height;
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: "chevron-right";
+                    icon_size: 14px;
+                    tint: #5A5A66;
+                }
+            }
+
+            for segment[index] in root.path_segments : HorizontalLayout {
+                spacing: root.compact ? 4px : 6px;
+                height: parent.height;
+
+                if (index > 0 && (!root.compact || root.path_expanded)) : Rectangle {
+                    width: 14px;
+                    height: parent.height;
+                    Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: "chevron-right";
+                        icon_size: 14px;
+                        tint: #5A5A66;
+                    }
+                }
+
+                // Ancestor segment: plain subtle link (hidden behind "…" in compact unless expanded)
+                if (index < root.path_segments.length - 1 && (!root.compact || root.path_expanded)) : Rectangle {
+                    height: parent.height;
+                    width: min(root.compact ? 120px : 280px, anc-t.preferred-width);
+                    background: transparent;
+
+                    anc-t := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: segment.name;
+                        color: anc-touch.has-hover ? #EDEDF2 : #9A9AA6;
+                        font-size: 14px;
+                        font-weight: 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        font-family: Theme.ui_font;
+                    }
+
+                    anc-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.dismiss_search_focus();
+                            root.path_expanded = false;
+                            root.go_to_path(index);
+                        }
+                    }
+                }
+
+                // Current folder segment: accent pill matching page-headers.html
+                if (index == root.path_segments.length - 1) : VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 30px;
+                        width: min(root.compact ? 220px : 320px, cur-t.preferred-width + 20px);
+                        border-radius: 7px;
+                        border-width: 1px;
+                        border-color: #A78BFA80;
+                        background: #A78BFA24;
+
+                        cur-t := Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text: segment.name;
+                            color: #C4B5FD;
+                            font-size: 14px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            font-family: Theme.ui_font;
+                        }
+
+                        if (root.compact && root.path_expanded) : TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.path_expanded = false; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom edge
+        Rectangle {
+            x: 0px;
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: #1A1A20;
         }
     }
 
@@ -1508,9 +1473,9 @@ export component FilesPage inherits FocusScope {
 
     if (root.detail_open && !root.trash_open && root.detail_docked) : docked-detail := Rectangle {
         x: root.width - 332px;
-        y: 112px;
+        y: root.header_bar_height;
         width: 332px;
-        height: root.height - 112px;
+        height: root.height - root.header_bar_height;
         background: Theme.side;
 
         Rectangle {
@@ -1580,7 +1545,7 @@ export component FilesPage inherits FocusScope {
 
         Rectangle {
             x: min(root.width - 208px, max(12px, root.sort_menu_anchor_x > 0px ? root.sort_menu_anchor_x : page_padding + 348px));
-            y: 108px;
+            y: 54px;
             width: 196px;
             height: sort-menu-col.preferred-height;
             border-radius: 10px;

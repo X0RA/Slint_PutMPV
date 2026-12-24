@@ -6,6 +6,8 @@ export component CodePage inherits Rectangle {
     in property <string> code: "K7M4P9";
     in property <[string]> code_chars: ["K", "7", "M", "4", "P", "9"];
     in property <string> expires: "08:42";
+    // QR code for the link page with the code filled in.
+    in property <image> qr;
     callback back();
     callback continue_to_files();
     callback open_link();
@@ -14,14 +16,17 @@ export component CodePage inherits Rectangle {
     background: Theme.bg;
 
     Rectangle {
-        width: min(440px, parent.width - 48px);
-        height: content-col.preferred-height;
+        width: min(704px, parent.width - 48px);
+        height: columns.preferred-height;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2 - 10px;
         background: transparent;
 
+        columns := HorizontalLayout {
+        spacing: 24px;
+
         content-col := VerticalLayout {
-            width: parent.width;
+            horizontal-stretch: 1;
             spacing: 16px;
 
             // Back link
@@ -76,7 +81,7 @@ export component CodePage inherits Rectangle {
                 }
 
                 Text {
-                    text: "Open put.io/link in any browser and enter this code.";
+                    text: "Scan the QR code with your phone, or open put.io/link and enter this code.";
                     color: Theme.text_dim;
                     font-size: 13.5px;
                     font-family: Theme.ui_font;
@@ -333,6 +338,49 @@ export component CodePage inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
+        }
+
+        VerticalLayout {
+            width: 240px;
+            alignment: center;
+
+            Rectangle {
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Theme.border_hi;
+                background: Theme.surface;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 14px;
+
+                    // White tile: scanners need dark-on-light
+                    Rectangle {
+                        width: 200px;
+                        height: 200px;
+                        border-radius: 10px;
+                        background: white;
+                        clip: true;
+
+                        Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.qr;
+                            accessible-label: "QR code that opens put.io/link with your code filled in";
+                        }
+                    }
+
+                    Text {
+                        text: "Scan to sign in";
+                        color: Theme.text;
+                        font-size: 13.5px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        font-family: Theme.ui_font;
+                    }
+                }
+            }
+        }
         }
     }
 }

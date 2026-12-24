@@ -52,6 +52,7 @@ pub(crate) const VIEW_FILES: i32 = 3;
 pub(crate) const VIEW_MEDIA: i32 = 4;
 pub(crate) const VIEW_TV_SHOW: i32 = 8;
 pub(crate) const VIEW_MOVIE: i32 = 10;
+pub(crate) const VIEW_TORRENTS: i32 = 12;
 pub(crate) const VIEW_PLAYER: i32 = 7;
 pub(crate) const VIEW_SPLASH_AFTER_RESET: i32 = VIEW_SPLASH;
 

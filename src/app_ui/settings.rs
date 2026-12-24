@@ -103,6 +103,7 @@ pub(crate) fn install(
             app.set_mdblist_source(source_to_index(&config.mdblist_source()));
             app.set_auto_metadata_fetch_enabled(config.auto_metadata_fetch());
             app.set_show_episode_skip_buttons(config.show_episode_skip_buttons());
+            app.set_top_nav(config.top_nav());
             app.set_watchlist_enabled(config.watchlist_enabled());
             if !app.get_mpv_config_dirty() {
                 let mpv = config.mpv_config();
@@ -228,6 +229,25 @@ pub(crate) fn install(
                     );
                 }
                 app.set_show_episode_skip_buttons(cfg.show_episode_skip_buttons());
+            }
+        }
+    });
+
+    app.on_top_nav_changed({
+        let weak = weak.clone();
+        let cfg = config.clone();
+        move |enabled| {
+            let result = cfg.set_top_nav(enabled);
+            if let Some(app) = weak.upgrade() {
+                if let Err(e) = result {
+                    super::toast::show(
+                        &app,
+                        super::toast::ToastKind::Error,
+                        "Could not save navigation setting",
+                        e.to_string(),
+                    );
+                }
+                app.set_top_nav(cfg.top_nav());
             }
         }
     });

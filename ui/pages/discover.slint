@@ -3,7 +3,7 @@ import { Theme } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { ButtonChip, FilterTab, IconButton, RefreshIconButton, SearchField } from "../components/primitives.slint";
 import { LoadingSpinner } from "../components/loading-spinner.slint";
-import { DiscoverItem, DiscoverDetailItem, MagnetItem, RatingBadge } from "../types.slint";
+import { DiscoverItem, DiscoverDetailItem, RatingBadge } from "../types.slint";
 import { WatchlistItem } from "./watchlist.slint";
 
 component PageTabButton inherits Rectangle {
@@ -210,386 +210,6 @@ component RatingScoreCard inherits Rectangle {
         enabled: root.clickable;
         mouse-cursor: root.clickable ? pointer : default;
         clicked => { root.open_url(root.rating.url); }
-    }
-}
-
-component FilterChipPill inherits Rectangle {
-    in property <string> label;
-    in property <bool> active: false;
-    in property <bool> removable: false;
-    callback clicked();
-
-    height: 30px;
-    width: row.preferred-width;
-    border-radius: 15px;
-    border-width: 1px;
-    border-color: root.active ? #A78BFA80 : (touch.has-hover ? #343440 : #26262E);
-    background: root.active ? #A78BFA1F : (touch.has-hover ? #1A1A21 : #121217);
-
-    row := HorizontalLayout {
-        padding-left: 12px;
-        padding-right: root.removable ? 9px : 12px;
-        spacing: 5px;
-        height: parent.height;
-
-        Text {
-            text: root.label;
-            color: root.active ? #C4B5FD : (touch.has-hover ? #EDEDF2 : #9A9AA6);
-            font-size: 12.5px;
-            font-weight: root.active ? 600 : 500;
-            vertical-alignment: center;
-            font-family: Theme.ui_font;
-        }
-
-        if root.removable : VerticalLayout {
-            alignment: center;
-            Icon { name: "close"; icon_size: 10px; tint: #C4B5FD; }
-        }
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component TorrentFilterPills inherits HorizontalLayout {
-    in-out property <bool> f2160p: false;
-    in-out property <bool> f1080p: false;
-    in-out property <bool> f720p: false;
-    in-out property <bool> fx265: false;
-    in-out property <bool> fx264: false;
-    in-out property <bool> fhdr: false;
-    in property <int> active_filter_count: 0;
-    callback changed();
-
-    spacing: 6px;
-    alignment: start;
-
-    VerticalLayout {
-        alignment: center;
-        FilterChipPill { label: "2160p"; active: root.f2160p; clicked => { root.f2160p = !root.f2160p; root.changed(); } }
-    }
-    VerticalLayout {
-        alignment: center;
-        FilterChipPill { label: "1080p"; active: root.f1080p; clicked => { root.f1080p = !root.f1080p; root.changed(); } }
-    }
-    VerticalLayout {
-        alignment: center;
-        FilterChipPill { label: "720p"; active: root.f720p; clicked => { root.f720p = !root.f720p; root.changed(); } }
-    }
-
-    VerticalLayout {
-        alignment: center;
-        padding-left: 2px;
-        padding-right: 2px;
-        Rectangle { width: 1px; height: 16px; background: #26262E; }
-    }
-
-    VerticalLayout {
-        alignment: center;
-        FilterChipPill { label: "x265"; active: root.fx265; clicked => { root.fx265 = !root.fx265; root.changed(); } }
-    }
-    VerticalLayout {
-        alignment: center;
-        FilterChipPill { label: "x264"; active: root.fx264; clicked => { root.fx264 = !root.fx264; root.changed(); } }
-    }
-
-    VerticalLayout {
-        alignment: center;
-        padding-left: 2px;
-        padding-right: 2px;
-        Rectangle { width: 1px; height: 16px; background: #26262E; }
-    }
-
-    VerticalLayout {
-        alignment: center;
-        FilterChipPill { label: "HDR"; active: root.fhdr; clicked => { root.fhdr = !root.fhdr; root.changed(); } }
-    }
-
-    if root.active_filter_count > 0 : VerticalLayout {
-        alignment: center;
-        Rectangle {
-            height: 30px;
-            width: clr-t.preferred-width + 14px;
-            background: transparent;
-
-            clr-t := Text {
-                x: 7px;
-                y: 0px;
-                height: parent.height;
-                text: "Clear";
-                color: clr-touch.has-hover ? #EDEDF2 : #9A9AA6;
-                font-size: 12.5px;
-                font-weight: 500;
-                vertical-alignment: center;
-                font-family: Theme.ui_font;
-            }
-
-            Rectangle {
-                x: 7px;
-                y: parent.height - 6px;
-                width: clr-t.preferred-width;
-                height: 1px;
-                background: clr-touch.has-hover ? #EDEDF2 : #9A9AA688;
-            }
-
-            clr-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.f2160p = false;
-                    root.f1080p = false;
-                    root.f720p = false;
-                    root.fx265 = false;
-                    root.fx264 = false;
-                    root.fhdr = false;
-                    root.changed();
-                }
-            }
-        }
-    }
-}
-
-component SortColumnHeader inherits Rectangle {
-    in property <string> label;
-    in property <bool> active: false;
-    in property <bool> descending: true;
-    in property <TextHorizontalAlignment> text_align: right;
-    callback clicked();
-
-    vertical-stretch: 1;
-    background: transparent;
-
-    Text {
-        width: parent.width;
-        height: parent.height;
-        text: root.active ? root.label + (root.descending ? " ↓" : " ↑") : root.label;
-        color: root.active ? Theme.accent_hi : (touch.has-hover ? Theme.text_dim : Theme.text_mute);
-        font-size: 10.5px;
-        font-weight: 600;
-        letter-spacing: 0.7px;
-        horizontal-alignment: root.text_align;
-        vertical-alignment: center;
-        font-family: Theme.ui_font;
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component TorrentTableRow inherits Rectangle {
-    in property <MagnetItem> item;
-    in property <bool> last: false;
-    callback copy_magnet(string);
-    callback download(string);
-
-    height: 64px;
-    background: touch.has-hover ? #ffffff05 : transparent;
-
-    touch := TouchArea {}
-
-    HorizontalLayout {
-        width: parent.width;
-        height: parent.height;
-        padding-left: 16px;
-        padding-right: 16px;
-        spacing: 12px;
-
-        // Release name + source tag
-        VerticalLayout {
-            horizontal-stretch: 1;
-            min-width: 180px;
-            alignment: center;
-            spacing: 5px;
-
-            Text {
-                text: root.item.title;
-                color: Theme.text;
-                font-size: 13px;
-                font-weight: 500;
-                overflow: elide;
-                font-family: Theme.ui_font;
-            }
-
-            HorizontalLayout {
-                spacing: 5px;
-                alignment: start;
-
-                if root.item.source != "" : Rectangle {
-                    height: 18px;
-                    width: src-t.preferred-width + 12px;
-                    border-radius: 4px;
-                    background: Theme.surface_higher;
-                    border-width: 1px;
-                    border-color: Theme.border;
-
-                    src-t := Text {
-                        width: parent.width;
-                        height: parent.height;
-                        text: root.item.source;
-                        color: Theme.text_dim;
-                        font-size: 10px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        font-family: Theme.ui_font;
-                    }
-                }
-
-                if root.item.tag_res != "" : Rectangle {
-                    height: 18px;
-                    width: tr-res.preferred-width + 10px;
-                    border-radius: 4px;
-                    background: root.item.tag_res == "4K" ? Theme.accent_soft : #ffffff0c;
-                    border-width: 1px;
-                    border-color: root.item.tag_res == "4K" ? Theme.accent_border : Theme.border;
-
-                    tr-res := Text {
-                        width: parent.width;
-                        height: parent.height;
-                        text: root.item.tag_res;
-                        color: root.item.tag_res == "4K" ? Theme.accent_hi : Theme.text_dim;
-                        font-size: 10px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        font-family: Theme.mono_font;
-                    }
-                }
-
-                if root.item.tag_hdr != "" : Rectangle {
-                    height: 18px;
-                    width: tr-hdr.preferred-width + 10px;
-                    border-radius: 4px;
-                    background: #fbbf241a;
-                    border-width: 1px;
-                    border-color: #fbbf2444;
-
-                    tr-hdr := Text {
-                        width: parent.width;
-                        height: parent.height;
-                        text: root.item.tag_hdr;
-                        color: Theme.warning;
-                        font-size: 10px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        font-family: Theme.mono_font;
-                    }
-                }
-
-                if root.item.tag_codec != "" : Rectangle {
-                    height: 18px;
-                    width: tr-cod.preferred-width + 10px;
-                    border-radius: 4px;
-                    background: root.item.tag_codec == "REMUX" ? Theme.accent_soft : #ffffff0a;
-                    border-width: 1px;
-                    border-color: root.item.tag_codec == "REMUX" ? Theme.accent_border : Theme.border;
-
-                    tr-cod := Text {
-                        width: parent.width;
-                        height: parent.height;
-                        text: root.item.tag_codec;
-                        color: root.item.tag_codec == "REMUX" ? Theme.accent_hi : Theme.text_dim;
-                        font-size: 10px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        font-family: Theme.mono_font;
-                    }
-                }
-
-                if root.item.tag_audio != "" : Rectangle {
-                    height: 18px;
-                    width: tr-aud.preferred-width + 10px;
-                    border-radius: 4px;
-                    background: #ffffff0a;
-                    border-width: 1px;
-                    border-color: Theme.border;
-
-                    tr-aud := Text {
-                        width: parent.width;
-                        height: parent.height;
-                        text: root.item.tag_audio;
-                        color: Theme.text_dim;
-                        font-size: 10px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        font-family: Theme.mono_font;
-                    }
-                }
-            }
-        }
-
-        // Size column
-        Text {
-            width: 82px;
-            text: root.item.size;
-            color: Theme.text_dim;
-            font-size: 12px;
-            font-family: Theme.mono_font;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-        }
-
-        // Seeders column
-        Text {
-            width: 72px;
-            text: "↑ " + root.item.seeders;
-            color: Theme.success;
-            font-size: 12.5px;
-            font-weight: 600;
-            font-family: Theme.mono_font;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-        }
-
-        // Peers column
-        Text {
-            width: 72px;
-            text: "↓ " + root.item.peers;
-            color: Theme.warning;
-            font-size: 12.5px;
-            font-weight: 600;
-            font-family: Theme.mono_font;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-        }
-
-        // Actions
-        VerticalLayout {
-            alignment: center;
-            HorizontalLayout {
-                width: 172px;
-                spacing: 6px;
-                alignment: end;
-
-                ButtonChip {
-                    height: 30px;
-                    label: "Copy";
-                    icon_name: "copy";
-                    clicked => { root.copy_magnet(root.item.magnet_link); }
-                }
-
-                ButtonChip {
-                    height: 30px;
-                    label: "Download";
-                    icon_name: "download";
-                    clicked => { root.download(root.item.magnet_link); }
-                }
-            }
-        }
-    }
-
-    if !root.last : Rectangle {
-        x: 16px;
-        y: parent.height - 1px;
-        width: parent.width - 32px;
-        height: 1px;
-        background: Theme.divider;
     }
 }
 
@@ -830,7 +450,7 @@ export component AddWatchlistOverlay inherits FocusScope {
 }
 
 export component DiscoverPage inherits FocusScope {
-    // Active tab: 0 = What's New, 1 = Watchlist, 2 = Torrents
+    // Active tab: 0 = What's New, 1 = Watchlist
     in-out property <int> active_tab: 0;
     in property <bool> watchlist_enabled: true;
 
@@ -866,22 +486,6 @@ export component DiscoverPage inherits FocusScope {
     in property <bool> watchlist_syncing: false;
     in property <string> watchlist_status: "";
 
-    // Torrents (Magnets) data
-    in-out property <[MagnetItem]> magnet_items;
-    in-out property <string> magnet_query: "";
-    in-out property <bool> magnet_busy: false;
-    in-out property <string> magnet_status: "";
-    in-out property <string> magnet_count_label: "0 results";
-    in-out property <int> magnet_sort_index: 1; // 0=Name, 1=Seeds, 2=Size, 3=Peers, 4=Source
-    in-out property <bool> magnet_sort_descending: true;
-    in-out property <bool> f720p: false;
-    in-out property <bool> f1080p: false;
-    in-out property <bool> f2160p: false;
-    in-out property <bool> fx264: false;
-    in-out property <bool> fx265: false;
-    in-out property <bool> fhdr: false;
-    in-out property <bool> filter_menu_open: false;
-
     // Callbacks
     callback tab_changed(int);
     callback discover_refresh(bool);
@@ -903,27 +507,17 @@ export component DiscoverPage inherits FocusScope {
     callback watchlist_sort_changed(int);
     callback watchlist_refresh();
     callback watchlist_remove(int);
-    callback magnet_search();
-    callback magnet_copy(string);
-    callback magnet_download(string);
-    callback magnet_filter_changed();
-    callback magnet_sort_changed(int);
-    callback magnet_sort_direction_toggled();
 
     private property <bool> compact: self.width <= 720px;
     private property <bool> narrow_tools: self.width <= 1020px;
     private property <bool> compact_media_toggle: self.width <= 1140px;
     private property <bool> compact_watchlist_bar: self.width <= 880px;
-    private property <bool> narrow_torrents_bar: self.width <= 940px;
     private property <length> pad: root.width < 900px ? 20px : 28px;
     private property <length> content_w: root.width - pad * 2;
     private property <int> open_menu: 0; // 0=none, 1=decade, 2=genre, 3=sort, 4=watchlist-sort
     private property <length> menu_anchor_x: 0px;
     private property <length> filter_anchor_x: 0px;
     private property <length> filter_anchor_y: 0px;
-    private property <int> active_filter_count:
-        (root.f2160p ? 1 : 0) + (root.f1080p ? 1 : 0) + (root.f720p ? 1 : 0) +
-        (root.fx265 ? 1 : 0) + (root.fx264 ? 1 : 0) + (root.fhdr ? 1 : 0);
     private property <int> grid_cols: max(2, floor((content_w + 16px) / 186px));
     private property <bool> has_discover_filters: !root.discover_search_active
         && (root.discover_decade != 0 || root.discover_genre_id != 0);
@@ -1020,9 +614,8 @@ export component DiscoverPage inherits FocusScope {
                 root.close_detail();
                 return accept;
             }
-            if (root.open_menu != 0 || root.filter_menu_open) {
+            if (root.open_menu != 0) {
                 root.open_menu = 0;
-                root.filter_menu_open = false;
                 return accept;
             }
         }
@@ -1036,23 +629,8 @@ export component DiscoverPage inherits FocusScope {
                 watchlist-search.focus_input();
                 return accept;
             }
-            if (root.active_tab == 2) {
-                torrents-search.focus_input();
-                return accept;
-            }
         }
         reject
-    }
-
-    function click_sort_col(col: int) {
-        if (root.magnet_sort_index == col) {
-            root.magnet_sort_descending = !root.magnet_sort_descending;
-            root.magnet_sort_direction_toggled();
-        } else {
-            root.magnet_sort_index = col;
-            root.magnet_sort_descending = col != 0;
-            root.magnet_sort_changed(col);
-        }
     }
 
     pure function genre_available(gid: int) -> bool {
@@ -1203,17 +781,6 @@ export component DiscoverPage inherits FocusScope {
                         clicked => { root.open_menu = 0; root.active_tab = 1; root.tab_changed(1); }
                     }
                 }
-
-                VerticalLayout {
-                    alignment: center;
-                    PageTabButton {
-                        label: "Torrents";
-                        icon_name: "magnet";
-                        active: root.active_tab == 2;
-                        compact: root.compact;
-                        clicked => { root.open_menu = 0; root.active_tab = 2; root.tab_changed(2); }
-                    }
-                }
             }
 
             Rectangle { horizontal-stretch: 1; }
@@ -1353,13 +920,6 @@ export component DiscoverPage inherits FocusScope {
                 }
             }
 
-            if (root.active_tab == 2 && !root.compact) : Text {
-                text: root.magnet_status != "" ? root.magnet_count_label + " · " + root.magnet_status : root.magnet_count_label;
-                color: #8A8A96;
-                font-size: 12px;
-                vertical-alignment: center;
-                font-family: Theme.mono_font;
-            }
         }
 
         // Row divider
@@ -1413,15 +973,6 @@ export component DiscoverPage inherits FocusScope {
                         edited => { root.watchlist_query_filter_changed(); }
                     }
 
-                    torrents-search := SearchField {
-                        visible: root.active_tab == 2;
-                        width: parent.width;
-                        height: 36px;
-                        text <=> root.magnet_query;
-                        placeholder: "Search torrents…";
-                        shortcut: root.compact ? "" : "/";
-                        accepted => { root.magnet_search(); }
-                    }
                 }
             }
 
@@ -1830,68 +1381,6 @@ export component DiscoverPage inherits FocusScope {
                 }
             }
 
-            // ── Tab 2 (Torrents) controls ──
-            if (root.active_tab == 2) : VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    height: 36px;
-                    width: root.compact ? 36px : mag-go-row.preferred-width;
-                    border-radius: 8px;
-                    background: mag-go-t.has-hover ? Theme.accent_hi : Theme.accent;
-
-                    if (root.compact) : Icon {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        name: "search";
-                        icon_size: 15px;
-                        tint: Theme.bg;
-                    }
-
-                    mag-go-row := HorizontalLayout {
-                        visible: !root.compact;
-                        padding-left: 14px;
-                        padding-right: 14px;
-                        spacing: 6px;
-                        height: parent.height;
-
-                        Text {
-                            text: root.magnet_busy ? "…" : "Search";
-                            color: Theme.bg;
-                            font-size: 13px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                            font-family: Theme.ui_font;
-                        }
-                    }
-
-                    mag-go-t := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.magnet_search(); }
-                    }
-                }
-            }
-
-            if (root.active_tab == 2 && !root.narrow_torrents_bar) : VerticalLayout {
-                alignment: center;
-                padding-left: 2px;
-                padding-right: 2px;
-                Rectangle { width: 1px; height: 20px; background: #26262E; }
-            }
-
-            if (root.active_tab == 2 && !root.narrow_torrents_bar) : VerticalLayout {
-                alignment: center;
-                TorrentFilterPills {
-                    f2160p <=> root.f2160p;
-                    f1080p <=> root.f1080p;
-                    f720p <=> root.f720p;
-                    fx265 <=> root.fx265;
-                    fx264 <=> root.fx264;
-                    fhdr <=> root.fhdr;
-                    active_filter_count: root.active_filter_count;
-                    changed => { root.magnet_filter_changed(); }
-                }
-            }
-
             // ── Tab 1 (Watchlist) Row 2: All/Movies/TV segmented tabs + Sort dropdown + Add title ──
             if (root.active_tab == 1) : VerticalLayout {
                 alignment: center;
@@ -1957,7 +1446,7 @@ export component DiscoverPage inherits FocusScope {
                 }
             }
 
-            if (root.active_tab != 0 && !root.compact) : Rectangle { horizontal-stretch: 1; }
+            if (root.active_tab == 1 && !root.compact) : Rectangle { horizontal-stretch: 1; }
 
             if (root.active_tab == 1) : VerticalLayout {
                 alignment: center;
@@ -3048,7 +2537,7 @@ export component DiscoverPage inherits FocusScope {
 
                                 wl-ft-t := TouchArea {
                                     mouse-cursor: pointer;
-                                    clicked => { root.find_torrents(item.title); }
+                                    clicked => { root.find_torrents(item.year == "" ? item.title : item.title + " " + item.year); }
                                 }
                             }
                         }
@@ -3085,134 +2574,6 @@ export component DiscoverPage inherits FocusScope {
                 }
             }
 
-            // ═════════════════════════════════════════════════════════════════
-            // TAB 2: TORRENTS (NO "Best match" card!)
-            // ═════════════════════════════════════════════════════════════════
-            if root.active_tab == 2 : VerticalLayout {
-                width: root.content_w;
-                spacing: 14px;
-
-                // Narrow-window fallback row for quality filter pills (sits inline in Row 2 when wide)
-                if root.narrow_torrents_bar : HorizontalLayout {
-                    width: root.content_w;
-                    height: 32px;
-                    spacing: 8px;
-
-                    TorrentFilterPills {
-                        f2160p <=> root.f2160p;
-                        f1080p <=> root.f1080p;
-                        f720p <=> root.f720p;
-                        fx265 <=> root.fx265;
-                        fx264 <=> root.fx264;
-                        fhdr <=> root.fhdr;
-                        active_filter_count: root.active_filter_count;
-                        changed => { root.magnet_filter_changed(); }
-                    }
-
-                    Rectangle { horizontal-stretch: 1; }
-
-                    if root.compact : Text {
-                        text: root.magnet_status != "" ? root.magnet_count_label + " · " + root.magnet_status : root.magnet_count_label;
-                        color: Theme.text_mute;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                        font-family: Theme.mono_font;
-                    }
-                }
-
-                // Torrent results table with clickable sortable column headers
-                Rectangle {
-                    width: root.content_w;
-                    border-radius: 12px;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    background: Theme.panel;
-                    clip: true;
-
-                    VerticalLayout {
-                        width: parent.width;
-                        spacing: 0px;
-
-                        // Table header row
-                        Rectangle {
-                            height: 38px;
-                            background: Theme.surface;
-
-                            HorizontalLayout {
-                                width: parent.width;
-                                height: parent.height;
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                spacing: 12px;
-
-                                SortColumnHeader {
-                                    horizontal-stretch: 1;
-                                    label: "RELEASE";
-                                    text_align: left;
-                                    active: root.magnet_sort_index == 0;
-                                    descending: root.magnet_sort_descending;
-                                    clicked => { root.click_sort_col(0); }
-                                }
-
-                                SortColumnHeader {
-                                    width: 82px;
-                                    label: "SIZE";
-                                    active: root.magnet_sort_index == 2;
-                                    descending: root.magnet_sort_descending;
-                                    clicked => { root.click_sort_col(2); }
-                                }
-
-                                SortColumnHeader {
-                                    width: 72px;
-                                    label: "SEEDS";
-                                    active: root.magnet_sort_index == 1;
-                                    descending: root.magnet_sort_descending;
-                                    clicked => { root.click_sort_col(1); }
-                                }
-
-                                SortColumnHeader {
-                                    width: 72px;
-                                    label: "PEERS";
-                                    active: root.magnet_sort_index == 3;
-                                    descending: root.magnet_sort_descending;
-                                    clicked => { root.click_sort_col(3); }
-                                }
-
-                                Rectangle { width: 172px; }
-                            }
-
-                            Rectangle {
-                                y: parent.height - 1px;
-                                width: parent.width;
-                                height: 1px;
-                                background: Theme.border;
-                            }
-                        }
-
-                        if root.magnet_items.length == 0 : Rectangle {
-                            height: 112px;
-                            Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: root.magnet_busy ? "Searching providers…" : "Search for a movie, show, or release name to see torrents.";
-                                color: Theme.text_mute;
-                                font-size: 13px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                font-family: Theme.ui_font;
-                            }
-                        }
-
-                        for entry[i] in root.magnet_items : TorrentTableRow {
-                            width: parent.width;
-                            item: entry;
-                            last: i == root.magnet_items.length - 1;
-                            copy_magnet(m) => { root.magnet_copy(m); }
-                            download(m) => { root.magnet_download(m); }
-                        }
-                    }
-                }
-            }
         }
     }
 

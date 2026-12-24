@@ -1,0 +1,73 @@
+import { Theme } from "../theme.slint";
+import { ButtonChip } from "./primitives.slint";
+
+export component LogoutConfirmOverlay inherits FocusScope {
+    callback confirm();
+    callback dismiss();
+
+    init => { self.focus(); }
+
+    // Escape backs out; logging out always takes a click.
+    key-pressed(event) => {
+        if (event.text == Key.Escape) {
+            root.dismiss();
+            return accept;
+        }
+        return reject;
+    }
+
+    Rectangle {
+        background: #00000099;
+    }
+
+    TouchArea {
+        clicked => { root.dismiss(); }
+        // Keep the wheel from scrolling the page behind.
+        scroll-event(event) => { return accept; }
+    }
+
+    modal := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: max(28px, (parent.height - self.height) / 2 - 18px);
+        width: min(420px, parent.width - 40px);
+        height: content.preferred-height;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border_hi;
+        background: Theme.surface;
+
+        TouchArea {}
+
+        content := VerticalLayout {
+            padding: 22px;
+            spacing: 10px;
+
+            Text {
+                text: "Are you sure you want to log out?";
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 700;
+                font-family: Theme.ui_font;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                padding-top: 10px;
+                spacing: 8px;
+                alignment: end;
+
+                ButtonChip {
+                    label: "Cancel";
+                    clicked => { root.dismiss(); }
+                }
+
+                ButtonChip {
+                    label: "Log out";
+                    icon_name: "logout";
+                    danger: true;
+                    clicked => { root.confirm(); }
+                }
+            }
+        }
+    }
+}
