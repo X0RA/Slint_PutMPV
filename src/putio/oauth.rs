@@ -84,7 +84,10 @@ pub async fn fetch_account_storage(
     token: &str,
 ) -> Result<Option<AccountStorageInfo>, ApiError> {
     let url = "https://api.put.io/v2/account/info";
-    match client.get_json::<AccountInfoResponse>(url, Some(token)).await {
+    match client
+        .get_json::<AccountInfoResponse>(url, Some(token))
+        .await
+    {
         Ok(resp) => Ok(Some(AccountStorageInfo {
             disk_used: resp.info.disk.used,
             disk_size: resp.info.disk.size,

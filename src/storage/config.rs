@@ -35,6 +35,9 @@ pub struct ConfigFile {
     pub file_state_sync_profile_slug: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file_state_sync_profile_name: String,
+    /// Discover provider picked by the user: 0 = TMDB, 1 = MDBList.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discover_provider: Option<i32>,
     #[serde(default)]
     pub files_mode: i32,
     #[serde(default)]
@@ -76,6 +79,7 @@ impl Default for ConfigFile {
             mdblist_api_key_source: String::new(),
             file_state_sync_profile_slug: String::new(),
             file_state_sync_profile_name: String::new(),
+            discover_provider: None,
             files_mode: 0,
             files_sort: 0,
             files_sort_descending: true,
@@ -155,7 +159,10 @@ impl ConfigStore {
         if path.exists() {
             // Tighten files written by older versions with the default umask.
             if let Err(err) = restrict_permissions(&path) {
-                tracing::warn!("could not restrict permissions on {}: {err:#}", path.display());
+                tracing::warn!(
+                    "could not restrict permissions on {}: {err:#}",
+                    path.display()
+                );
             }
         } else {
             write_config(&path, &cfg)?;
@@ -185,6 +192,16 @@ impl ConfigStore {
 
     pub fn path(&self) -> PathBuf {
         self.path.clone()
+    }
+
+    pub fn discover_provider(&self) -> Option<i32> {
+        self.inner.lock().unwrap().discover_provider
+    }
+
+    pub fn set_discover_provider(&self, provider: i32) -> Result<()> {
+        self.update(|guard| {
+            guard.discover_provider = Some(provider);
+        })
     }
 
     pub fn set_oauth_token(&self, token: &str) -> Result<()> {

@@ -18,6 +18,7 @@ pub fn build_queue(
     selected_id: u64,
 ) -> Option<Vec<PlaybackQueueItem>> {
     super::media_library::merge_tvmaze(&mut tmdb, &mut matched, maze);
+    let order = super::media_library::library_order(&tmdb, &mut matched, &tree.root);
     let sub = tmdb.tv.get(&series_id.to_string())?;
     let details: TVSeriesDetails = sub
         .iter()
@@ -40,9 +41,31 @@ pub fn build_queue(
             .filter(|c| *c > 0)
             .unwrap_or(season.episode_count);
         counts.insert(season.season_number, expected);
-        for ep in season.episodes {
-            if ep.id != 0 && ep.episode_number > 0 {
-                episodes.insert((ep.season_number, ep.episode_number), ep);
+        // Release-ordered episodes claim their slots first.
+        let (ordered, unordered): (Vec<_>, Vec<_>) = season
+            .episodes
+            .into_iter()
+            .filter(|ep| ep.id != 0 && ep.episode_number > 0)
+            .partition(|ep| order.contains_key(&ep.id));
+        let reordered = !ordered.is_empty();
+        for ep in ordered {
+            episodes.insert((ep.season_number, order[&ep.id]), ep);
+        }
+        let mut displaced = Vec::new();
+        for ep in unordered {
+            let slot = (ep.season_number, ep.episode_number);
+            if reordered && episodes.get(&slot).is_some_and(|other| other.id != ep.id) {
+                displaced.push(ep);
+            } else {
+                episodes.insert(slot, ep);
+            }
+        }
+        // Episodes pushed out of their number still count towards a complete season, which
+        // is what lets autoplay continue into the next one.
+        for ep in displaced {
+            let season_number = ep.season_number;
+            if let Some(free) = (1..).find(|n| !episodes.contains_key(&(season_number, *n))) {
+                episodes.insert((season_number, free), ep);
             }
         }
     }
@@ -113,7 +136,7 @@ pub fn build_queue(
                 series_id: series_id.abs(),
                 episode_id: ep.id.abs(),
                 season: key.0,
-                episode: key.1,
+                episode: ep.episode_number,
                 title: ep.name.clone(),
                 anime,
                 ids: ids.clone(),
@@ -164,6 +187,101 @@ fn collect_files<'a>(node: &'a DirectoryNode, out: &mut HashMap<u64, &'a PutIoFi
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_provider_release_uses_complete_season_in_filename_order() {
+        let (mut tree, mut matched, mut cache) = fixtures();
+        tree.root.files.truncate(2);
+        tree.root.files[0].name =
+            "Show (2002) - S01E01 - Three (1080p BluRay x265 Silence).mkv".into();
+        tree.root.files[1].name =
+            "Show (2002) - S01E02 - One (1080p BluRay x265 Silence).mkv".into();
+        matched.tv.insert("101".into(), 8);
+        matched.tv_source.insert("101".into(), "tvmaze".into());
+        let mut maze = TVMazeCache::default();
+        use crate::storage::tmdb_store::CacheEntry;
+        use serde_json::json;
+        cache.tv.get_mut("42").unwrap().insert(
+            "external_ids".into(),
+            CacheEntry {
+                data: json!({"imdb_id":"tt1234567"}),
+            },
+        );
+        for (key, data) in [
+            (
+                "show_9_details",
+                json!({"id":9,"name":"Show","externals":{"imdb":"tt1234567"}}),
+            ),
+            ("show_9_seasons", json!([{"id":1,"number":1}])),
+            (
+                "season_1_episodes",
+                json!([
+                    {"id":7,"number":1,"season":1,"name":"One"},
+                    {"id":8,"number":2,"season":1,"name":"Two"},
+                    {"id":9,"number":3,"season":1,"name":"Three"}
+                ]),
+            ),
+        ] {
+            maze.data.insert(key.into(), CacheEntry { data });
+        }
+        let queue = build_queue(&tree, matched.clone(), cache.clone(), &maze, -9, 100).unwrap();
+        assert_eq!(
+            queue
+                .iter()
+                .map(|q| (q.file_id, q.title.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(100, "Three"), (101, "One")]
+        );
+        assert!(queue[0].meta.starts_with("S01 E01"));
+        assert_eq!(queue[0].episode.as_ref().unwrap().episode_id, 9);
+        // The same titles in an unrelated show must never attract a file.
+        cache.tv.get_mut("42").unwrap().remove("external_ids");
+        assert!(build_queue(&tree, matched, cache, &maze, -9, 100).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a saved library fixture and expected queue"]
+    fn verify_saved_release_queue() {
+        let dir = std::path::PathBuf::from(std::env::var("PUTMPV_TEST_LIBRARY").unwrap());
+        let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+        let files: crate::storage::files_store::FilesFile =
+            serde_json::from_slice(&read("files.json")).unwrap();
+        let matched = serde_json::from_slice(&read("matched.json")).unwrap();
+        let cache = serde_json::from_slice(&read("tmdb.json")).unwrap();
+        let maze = serde_json::from_slice(&read("tvmaze.json")).unwrap();
+        let expected: Vec<(u64, String)> =
+            serde_json::from_str(&std::env::var("PUTMPV_TEST_QUEUE").unwrap()).unwrap();
+        let series = std::env::var("PUTMPV_TEST_SERIES")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let queue = build_queue(&files.tree, matched, cache, &maze, series, expected[0].0).unwrap();
+        assert_eq!(
+            queue
+                .into_iter()
+                .map(|q| (q.file_id, q.title))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn titled_partial_season_still_continues_into_the_next() {
+        let (mut tree, matched, cache) = fixtures();
+        // The first episode of season 1 is not in the library.
+        tree.root.files.retain(|f| f.id != 100);
+        for f in &mut tree.root.files {
+            f.name = match f.id {
+                200 => "Show - S02E01 - Three.mkv".into(),
+                _ => "Show - S01E02 - Two.mkv".into(),
+            };
+        }
+        let queue = build_queue(&tree, matched, cache, &TVMazeCache::default(), 42, 101).unwrap();
+        assert_eq!(
+            queue.iter().map(|q| q.file_id).collect::<Vec<_>>(),
+            vec![101, 200]
+        );
+    }
+
     fn fixtures() -> (UnifiedDirectoryTree, MatchedData, TMDBCache) {
         use crate::storage::tmdb_store::CacheEntry;
         use serde_json::json;

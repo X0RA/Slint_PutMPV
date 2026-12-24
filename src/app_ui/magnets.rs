@@ -299,7 +299,11 @@ fn parse_release_tags(title: &str) -> (&'static str, &'static str, &'static str,
     };
     let codec = if up.contains("REMUX") {
         "REMUX"
-    } else if up.contains("HEVC") || up.contains("X265") || up.contains("H.265") || up.contains("H265") {
+    } else if up.contains("HEVC")
+        || up.contains("X265")
+        || up.contains("H.265")
+        || up.contains("H265")
+    {
         "HEVC"
     } else if up.contains("X264") || up.contains("H.264") || up.contains("H264") {
         "H.264"

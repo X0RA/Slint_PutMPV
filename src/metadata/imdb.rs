@@ -83,15 +83,12 @@ impl ImdbRatingsAPI {
                     };
                     let changes = fetched
                         .iter()
-                        .filter_map(|(id, new)| {
-                            current
-                                .ratings
-                                .get(id)
-                                .is_none_or(|old| {
-                                    old.rating != new.rating || old.votes != new.votes
-                                })
-                                .then(|| id.clone())
+                        .filter(|(id, new)| {
+                            current.ratings.get(*id).is_none_or(|old| {
+                                old.rating != new.rating || old.votes != new.votes
+                            })
                         })
+                        .map(|(id, _)| id.clone())
                         .collect::<BTreeSet<_>>();
                     self.store.set_ratings(fetched)?;
                     Ok::<_, anyhow::Error>(changes)

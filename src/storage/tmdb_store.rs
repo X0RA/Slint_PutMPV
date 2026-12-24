@@ -81,6 +81,20 @@ impl TMDBStore {
         Ok(())
     }
 
+    pub fn series_snapshot(&self, id: i32) -> TMDBCache {
+        let mut snapshot = TMDBCache::default();
+        let key = id.to_string();
+        if let Some(series) = self.access.lock().unwrap().tv.get(&key) {
+            snapshot.tv.insert(key, series.clone());
+        }
+        snapshot
+    }
+
+    /// Reads the cache in place. `read` must not call back into this store.
+    pub fn with_cache<R>(&self, read: impl FnOnce(&TMDBCache) -> R) -> R {
+        read(&self.access.lock().unwrap())
+    }
+
     pub fn get_cache_snapshot(&self) -> Result<TMDBCache> {
         Ok(self.access.lock().unwrap().clone())
     }

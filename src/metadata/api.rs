@@ -472,6 +472,8 @@ fn lookup_absolute_or_relative_episode(
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct EpisodeRefByFileID {
     #[serde(default)]
+    pub filename: String,
+    #[serde(default)]
     pub allow_absolute: bool,
     pub file_id: String,
     pub season: i32,

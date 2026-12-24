@@ -3,7 +3,7 @@ import { Theme } from "../theme.slint";
 import { Icon } from "../components/icons.slint";
 import { ButtonChip, FilterTab, IconButton, RefreshIconButton, SearchField } from "../components/primitives.slint";
 import { LoadingSpinner } from "../components/loading-spinner.slint";
-import { DiscoverItem, DiscoverDetailItem, MagnetItem } from "../types.slint";
+import { DiscoverItem, DiscoverDetailItem, MagnetItem, RatingBadge } from "../types.slint";
 import { WatchlistItem } from "./watchlist.slint";
 
 component PageTabButton inherits Rectangle {
@@ -78,8 +78,10 @@ component MenuOptionRow inherits Rectangle {
     in property <string> label;
     in property <bool> selected: false;
     in property <bool> indented: false;
+    in property <bool> enabled: true;
     callback clicked();
 
+    opacity: root.enabled ? 1.0 : 0.35;
     height: 32px;
     border-radius: 6px;
     background: root.selected ? #A78BFA1F : (touch.has-hover ? #1C1C23 : transparent);
@@ -109,7 +111,8 @@ component MenuOptionRow inherits Rectangle {
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
 }
@@ -138,6 +141,75 @@ component DetailFactRow inherits HorizontalLayout {
         wrap: word-wrap;
         vertical-alignment: top;
         font-family: Theme.ui_font;
+    }
+}
+
+component RatingScoreCard inherits Rectangle {
+    in property <RatingBadge> rating;
+    callback open_url(string);
+
+    property <bool> clickable: root.rating.url != "";
+    property <color> accent_col:
+        root.rating.tone == 1 ? #C4B5FD :
+        root.rating.tone == 2 ? #FBBF24 :
+        root.rating.tone == 3 ? #4ADE80 :
+        root.rating.tone == 4 ? #FBBF24 :
+        root.rating.tone == 5 ? #F87171 : #EDEDF2;
+
+    height: 76px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: (root.clickable && touch.has-hover) ? #343440 : #1E1E25;
+    background: (root.clickable && touch.has-hover) ? #16161D : #101015;
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding: 10px;
+        spacing: 2px;
+
+        Text {
+            text: root.rating.label;
+            color: #9A9AA6;
+            font-size: 11.5px;
+            overflow: elide;
+            font-family: Theme.ui_font;
+        }
+
+        HorizontalLayout {
+            spacing: 2px;
+            alignment: start;
+
+            Text {
+                text: root.rating.value;
+                color: root.accent_col;
+                font-size: 18px;
+                font-weight: 600;
+                font-family: Theme.mono_font;
+            }
+
+            if root.rating.scale != "" : Text {
+                text: root.rating.scale;
+                color: #8A8A96;
+                font-size: 11.5px;
+                vertical-alignment: bottom;
+                font-family: Theme.mono_font;
+            }
+        }
+
+        if root.rating.votes != "" : Text {
+            text: root.rating.votes;
+            color: #7E7E8A;
+            font-size: 10.5px;
+            overflow: elide;
+            font-family: Theme.ui_font;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.clickable;
+        mouse-cursor: root.clickable ? pointer : default;
+        clicked => { root.open_url(root.rating.url); }
     }
 }
 
@@ -178,6 +250,103 @@ component FilterChipPill inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+component TorrentFilterPills inherits HorizontalLayout {
+    in-out property <bool> f2160p: false;
+    in-out property <bool> f1080p: false;
+    in-out property <bool> f720p: false;
+    in-out property <bool> fx265: false;
+    in-out property <bool> fx264: false;
+    in-out property <bool> fhdr: false;
+    in property <int> active_filter_count: 0;
+    callback changed();
+
+    spacing: 6px;
+    alignment: start;
+
+    VerticalLayout {
+        alignment: center;
+        FilterChipPill { label: "2160p"; active: root.f2160p; clicked => { root.f2160p = !root.f2160p; root.changed(); } }
+    }
+    VerticalLayout {
+        alignment: center;
+        FilterChipPill { label: "1080p"; active: root.f1080p; clicked => { root.f1080p = !root.f1080p; root.changed(); } }
+    }
+    VerticalLayout {
+        alignment: center;
+        FilterChipPill { label: "720p"; active: root.f720p; clicked => { root.f720p = !root.f720p; root.changed(); } }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        padding-left: 2px;
+        padding-right: 2px;
+        Rectangle { width: 1px; height: 16px; background: #26262E; }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        FilterChipPill { label: "x265"; active: root.fx265; clicked => { root.fx265 = !root.fx265; root.changed(); } }
+    }
+    VerticalLayout {
+        alignment: center;
+        FilterChipPill { label: "x264"; active: root.fx264; clicked => { root.fx264 = !root.fx264; root.changed(); } }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        padding-left: 2px;
+        padding-right: 2px;
+        Rectangle { width: 1px; height: 16px; background: #26262E; }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        FilterChipPill { label: "HDR"; active: root.fhdr; clicked => { root.fhdr = !root.fhdr; root.changed(); } }
+    }
+
+    if root.active_filter_count > 0 : VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 30px;
+            width: clr-t.preferred-width + 14px;
+            background: transparent;
+
+            clr-t := Text {
+                x: 7px;
+                y: 0px;
+                height: parent.height;
+                text: "Clear";
+                color: clr-touch.has-hover ? #EDEDF2 : #9A9AA6;
+                font-size: 12.5px;
+                font-weight: 500;
+                vertical-alignment: center;
+                font-family: Theme.ui_font;
+            }
+
+            Rectangle {
+                x: 7px;
+                y: parent.height - 6px;
+                width: clr-t.preferred-width;
+                height: 1px;
+                background: clr-touch.has-hover ? #EDEDF2 : #9A9AA688;
+            }
+
+            clr-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.f2160p = false;
+                    root.f1080p = false;
+                    root.f720p = false;
+                    root.fx265 = false;
+                    root.fx264 = false;
+                    root.fhdr = false;
+                    root.changed();
+                }
+            }
+        }
     }
 }
 
@@ -668,19 +837,23 @@ export component DiscoverPage inherits FocusScope {
     // What's New (Discover browser) data
     in property <[DiscoverItem]> whats_new_items;
     in property <DiscoverDetailItem> detail;
+    in-out property <int> discover_provider: 1; // 0 = TMDB, 1 = MDBList (default)
     in-out property <string> discover_query: "";
     in-out property <bool> discover_is_tv: false;
     in-out property <int> discover_decade: 2020; // 0 = Any decade, -1 = Upcoming, 1870..=2020 = Decade
     in-out property <int> discover_year: 0;      // 0 = All in decade, or exact year
     in-out property <int> discover_genre_id: 0;  // 0 = Any genre, or TMDB genre id
-    in-out property <string> discover_sort: "pop-month";
+    in-out property <string> discover_sort: "mdb-score";
     in-out property <int> discover_view_mode: 0; // 0 = Grid, 1 = List
     in property <int> discover_total_results: 0;
+    in property <bool> discover_official_list: false;
+    in property <bool> discover_search_active: false;
     in property <bool> discover_has_more: false;
     in property <bool> discover_loading_more: false;
     in property <bool> discover_loading: false;
     in property <string> discover_error: "";
     in property <bool> discover_has_tmdb_key: true;
+    in property <bool> discover_has_mdblist_key: false;
 
     // Watchlist data
     in property <[WatchlistItem]> watchlist_items;
@@ -713,12 +886,14 @@ export component DiscoverPage inherits FocusScope {
     callback tab_changed(int);
     callback discover_refresh(bool);
     callback discover_browse_changed();
+    callback discover_provider_chosen(int);
     callback discover_load_more();
     callback discover_query_changed();
     callback discover_search_submitted();
     callback open_detail(int, bool, string, string, string, string, string);
     callback close_detail();
     callback open_external(string, int, bool, string);
+    callback open_url(string);
     callback watchlist_query_filter_changed();
     callback open_tmdb_settings();
     callback find_torrents(string);
@@ -739,6 +914,7 @@ export component DiscoverPage inherits FocusScope {
     private property <bool> narrow_tools: self.width <= 1020px;
     private property <bool> compact_media_toggle: self.width <= 1140px;
     private property <bool> compact_watchlist_bar: self.width <= 880px;
+    private property <bool> narrow_torrents_bar: self.width <= 940px;
     private property <length> pad: root.width < 900px ? 20px : 28px;
     private property <length> content_w: root.width - pad * 2;
     private property <int> open_menu: 0; // 0=none, 1=decade, 2=genre, 3=sort, 4=watchlist-sort
@@ -749,9 +925,16 @@ export component DiscoverPage inherits FocusScope {
         (root.f2160p ? 1 : 0) + (root.f1080p ? 1 : 0) + (root.f720p ? 1 : 0) +
         (root.fx265 ? 1 : 0) + (root.fx264 ? 1 : 0) + (root.fhdr ? 1 : 0);
     private property <int> grid_cols: max(2, floor((content_w + 16px) / 186px));
-    private property <bool> has_discover_filters: root.discover_decade != 0 || root.discover_genre_id != 0;
+    private property <bool> has_discover_filters: !root.discover_search_active
+        && (root.discover_decade != 0 || root.discover_genre_id != 0);
+    // TMDB has no TV genre for History, Horror, Music, Romance, Thriller or TV Movie.
+    private property <bool> tmdb_tv: root.discover_is_tv && root.discover_provider == 0;
+    private property <bool> has_active_provider_key: root.discover_provider == 1 ? root.discover_has_mdblist_key : root.discover_has_tmdb_key;
+    private property <string> active_provider_name: root.discover_provider == 1 ? "MDBList" : "TMDB";
     private property <bool> has_detail_year: root.detail.year != "";
     private property <bool> has_detail_runtime: root.detail.runtime != "";
+    private property <bool> has_detail_mdblist_score: root.detail.mdblist_score != "";
+    private property <bool> has_detail_tmdb_rating: root.detail.tmdb_rating != "";
 
     private property <string> watchlist_sort_label:
         root.watchlist_sort == 1 ? "Title A–Z" :
@@ -792,13 +975,24 @@ export component DiscoverPage inherits FocusScope {
         root.discover_sort == "name" ? (root.discover_is_tv ? "Show name" : "Film name") :
         root.discover_sort == "date-new" ? "Newest" :
         root.discover_sort == "date-old" ? "Earliest" :
+        root.discover_sort == "mdb-digital" ? "Digital release" :
+        root.discover_sort == "mdb-score" ? "MDBList score" :
+        root.discover_sort == "mdb-avg" ? "Average score" :
+        root.discover_sort == "mdb-imdb" ? "IMDb rating" :
+        root.discover_sort == "mdb-imdb-votes" ? "IMDb votes" :
+        root.discover_sort == "mdb-imdb-pop" ? "IMDb popular" :
+        root.discover_sort == "mdb-rt" ? "Rotten Tomatoes" :
+        root.discover_sort == "mdb-rt-aud" ? "RT Audience" :
+        root.discover_sort == "mdb-meta" ? "Metacritic" :
+        root.discover_sort == "mdb-lb" ? "Letterboxd" :
         root.discover_sort == "rate-high" ? "Highest rated" :
         root.discover_sort == "rate-low" ? "Lowest rated" :
         root.discover_sort == "len-short" ? "Shortest" :
         root.discover_sort == "len-long" ? "Longest" :
         root.discover_sort == "pop-all" ? "Popular all time" :
         root.discover_sort == "pop-week" ? "Popular this week" :
-        root.discover_sort == "pop-year" ? "Popular this year" : "Popular this month";
+        root.discover_sort == "pop-year" ? "Popular this year" :
+        (root.discover_provider == 1 ? "TMDb popular" : "Popular this month");
 
     private property <string> results_heading:
         root.discover_query != "" ? "Search results" :
@@ -813,8 +1007,10 @@ export component DiscoverPage inherits FocusScope {
         (root.discover_total_results > root.whats_new_items.length && root.discover_query == ""
             ? "\{root.whats_new_items.length} of \{root.discover_total_results} " + root.media_noun
             : ("\{root.whats_new_items.length} " + (root.whats_new_items.length == 1 ? root.media_noun_one : root.media_noun)))
-        + (root.discover_decade != 0 ? " · " + root.decade_label : "")
-        + (root.discover_genre_id != 0 ? " · " + root.genre_label : "");
+        + (!root.discover_search_active && root.discover_decade != 0 ? " · " + root.decade_label : "")
+        + (!root.discover_search_active && root.discover_genre_id != 0 ? " · " + root.genre_label : "")
+        + (root.discover_search_active ? " · filters don't apply to search" : "")
+        + (root.discover_official_list ? " · MDBList official list (catalog limit)" : "");
 
     focus-on-click: false;
 
@@ -859,10 +1055,51 @@ export component DiscoverPage inherits FocusScope {
         }
     }
 
+    pure function genre_available(gid: int) -> bool {
+        return !root.tmdb_tv || (gid != 36 && gid != 27 && gid != 10402
+            && gid != 10749 && gid != 53 && gid != 10770);
+    }
+
+    function drop_unavailable_genre() {
+        if (!root.genre_available(root.discover_genre_id)) {
+            root.discover_genre_id = 0;
+        }
+    }
+
     function select_media_type(is_tv: bool) {
         if (root.discover_is_tv != is_tv) {
             root.discover_is_tv = is_tv;
+            root.drop_unavailable_genre();
             root.open_menu = 0;
+            root.discover_browse_changed();
+        }
+    }
+
+    function select_provider(provider: int) {
+        if (root.discover_provider != provider) {
+            root.discover_provider = provider;
+            root.open_menu = 0;
+            if (provider == 0) {
+                if (root.discover_sort == "mdb-score" || root.discover_sort == "mdb-avg"
+                    || root.discover_sort == "mdb-imdb" || root.discover_sort == "mdb-imdb-votes"
+                    || root.discover_sort == "mdb-rt" || root.discover_sort == "mdb-rt-aud"
+                    || root.discover_sort == "mdb-meta" || root.discover_sort == "mdb-lb") {
+                    root.discover_sort = "rate-high";
+                } else if (root.discover_sort == "mdb-digital") {
+                    root.discover_sort = "date-new";
+                } else if (root.discover_sort == "mdb-imdb-pop") {
+                    root.discover_sort = "pop-month";
+                }
+            } else {
+                if (root.discover_sort == "rate-high" || root.discover_sort == "pop-month"
+                    || root.discover_sort == "pop-week" || root.discover_sort == "pop-year"
+                    || root.discover_sort == "pop-all" || root.discover_sort == "len-short"
+                    || root.discover_sort == "len-long") {
+                    root.discover_sort = "mdb-score";
+                }
+            }
+            root.drop_unavailable_genre();
+            root.discover_provider_chosen(provider);
             root.discover_browse_changed();
         }
     }
@@ -981,6 +1218,85 @@ export component DiscoverPage inherits FocusScope {
 
             Rectangle { horizontal-stretch: 1; }
 
+            // What's New Row 1: TMDB | MDBList provider switcher
+            if (root.active_tab == 0) : VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+
+                Rectangle {
+                    height: 36px;
+                    width: prov-row.preferred-width;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: #26262E;
+                    background: #121217;
+
+                    prov-row := HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        height: parent.height;
+
+                        Rectangle {
+                            height: 28px;
+                            width: prov-tmdb-row.preferred-width;
+                            border-radius: 5px;
+                            background: root.discover_provider == 0 ? #24242C : (prov-tmdb-t.has-hover ? #ffffff08 : transparent);
+
+                            prov-tmdb-row := HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 5px;
+                                height: parent.height;
+
+                                Text {
+                                    text: "TMDB";
+                                    color: root.discover_provider == 0 ? #EDEDF2 : #9A9AA6;
+                                    font-size: 12px;
+                                    font-weight: root.discover_provider == 0 ? 600 : 500;
+                                    vertical-alignment: center;
+                                    font-family: Theme.ui_font;
+                                }
+                            }
+
+                            prov-tmdb-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.select_provider(0); }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 28px;
+                            width: prov-mdb-row.preferred-width;
+                            border-radius: 5px;
+                            background: root.discover_provider == 1 ? #A78BFA2E : (prov-mdb-t.has-hover ? #ffffff08 : transparent);
+                            border-width: root.discover_provider == 1 ? 1px : 0px;
+                            border-color: #A78BFA66;
+
+                            prov-mdb-row := HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 5px;
+                                height: parent.height;
+
+                                Text {
+                                    text: "MDBList";
+                                    color: root.discover_provider == 1 ? #C4B5FD : #9A9AA6;
+                                    font-size: 12px;
+                                    font-weight: root.discover_provider == 1 ? 600 : 500;
+                                    vertical-alignment: center;
+                                    font-family: Theme.ui_font;
+                                }
+                            }
+
+                            prov-mdb-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.select_provider(1); }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Watchlist Row 1: compact Synced indicator + refresh icon grouped tightly on the right
             if (root.active_tab == 1) : VerticalLayout {
                 horizontal-stretch: 0;
@@ -1081,7 +1397,7 @@ export component DiscoverPage inherits FocusScope {
                         width: parent.width;
                         height: 36px;
                         text <=> root.discover_query;
-                        placeholder: "Search titles…";
+                        placeholder: "Search " + root.active_provider_name + "… (Enter)";
                         shortcut: root.compact ? "" : "/";
                         edited => { root.discover_query_changed(); }
                         accepted => { root.discover_search_submitted(); }
@@ -1221,6 +1537,7 @@ export component DiscoverPage inherits FocusScope {
             if (root.active_tab == 0) : VerticalLayout {
                 alignment: center;
                 decade-btn := Rectangle {
+                    opacity: root.discover_search_active ? 0.4 : 1.0;
                     property <bool> is_set: root.discover_decade != 0;
                     height: 36px;
                     width: root.narrow_tools ? 36px : dec-row.preferred-width;
@@ -1277,7 +1594,8 @@ export component DiscoverPage inherits FocusScope {
                     }
 
                     dec-t := TouchArea {
-                        mouse-cursor: pointer;
+                        enabled: !root.discover_search_active;
+                        mouse-cursor: self.enabled ? pointer : default;
                         clicked => {
                             root.menu_anchor_x = decade-btn.absolute-position.x - root.absolute-position.x;
                             root.open_menu = root.open_menu == 1 ? 0 : 1;
@@ -1289,6 +1607,7 @@ export component DiscoverPage inherits FocusScope {
             if (root.active_tab == 0) : VerticalLayout {
                 alignment: center;
                 genre-btn := Rectangle {
+                    opacity: root.discover_search_active ? 0.4 : 1.0;
                     property <bool> is_set: root.discover_genre_id != 0;
                     height: 36px;
                     width: root.narrow_tools ? 36px : gen-row.preferred-width;
@@ -1345,7 +1664,8 @@ export component DiscoverPage inherits FocusScope {
                     }
 
                     gen-t := TouchArea {
-                        mouse-cursor: pointer;
+                        enabled: !root.discover_search_active;
+                        mouse-cursor: self.enabled ? pointer : default;
                         clicked => {
                             root.menu_anchor_x = genre-btn.absolute-position.x - root.absolute-position.x;
                             root.open_menu = root.open_menu == 2 ? 0 : 2;
@@ -1393,6 +1713,7 @@ export component DiscoverPage inherits FocusScope {
             if (root.active_tab == 0) : VerticalLayout {
                 alignment: center;
                 sort-btn := Rectangle {
+                    opacity: root.discover_search_active ? 0.4 : 1.0;
                     height: 36px;
                     width: root.narrow_tools ? 36px : srt-row.preferred-width;
                     border-radius: 8px;
@@ -1445,7 +1766,8 @@ export component DiscoverPage inherits FocusScope {
                     }
 
                     srt-t := TouchArea {
-                        mouse-cursor: pointer;
+                        enabled: !root.discover_search_active;
+                        mouse-cursor: self.enabled ? pointer : default;
                         clicked => {
                             root.menu_anchor_x = sort-btn.absolute-position.x + sort-btn.width - root.absolute-position.x;
                             root.open_menu = root.open_menu == 3 ? 0 : 3;
@@ -1546,6 +1868,27 @@ export component DiscoverPage inherits FocusScope {
                         mouse-cursor: pointer;
                         clicked => { root.magnet_search(); }
                     }
+                }
+            }
+
+            if (root.active_tab == 2 && !root.narrow_torrents_bar) : VerticalLayout {
+                alignment: center;
+                padding-left: 2px;
+                padding-right: 2px;
+                Rectangle { width: 1px; height: 20px; background: #26262E; }
+            }
+
+            if (root.active_tab == 2 && !root.narrow_torrents_bar) : VerticalLayout {
+                alignment: center;
+                TorrentFilterPills {
+                    f2160p <=> root.f2160p;
+                    f1080p <=> root.f1080p;
+                    f720p <=> root.f720p;
+                    fx265 <=> root.fx265;
+                    fx264 <=> root.fx264;
+                    fhdr <=> root.fhdr;
+                    active_filter_count: root.active_filter_count;
+                    changed => { root.magnet_filter_changed(); }
                 }
             }
 
@@ -1754,7 +2097,7 @@ export component DiscoverPage inherits FocusScope {
                 spacing: 16px;
 
                 // Year strip (only when a numeric decade 1870..=2020 is selected)
-                if (root.discover_decade >= 1870) : HorizontalLayout {
+                if (root.discover_decade >= 1870 && !root.discover_search_active) : HorizontalLayout {
                     width: root.content_w;
                     height: 40px;
                     spacing: 8px;
@@ -1934,7 +2277,7 @@ export component DiscoverPage inherits FocusScope {
                                 LoadingSpinner { width: 16px; height: 16px; label: "Loading Discover"; }
                             }
                             Text {
-                                text: "Loading titles from TMDB…";
+                                text: "Loading titles from " + root.active_provider_name + "…";
                                 color: Theme.text_dim;
                                 font-size: 13.5px;
                                 vertical-alignment: center;
@@ -1952,10 +2295,12 @@ export component DiscoverPage inherits FocusScope {
                         }
 
                         if !root.discover_loading && root.discover_error == "" : Text {
-                            text: !root.discover_has_tmdb_key
-                                ? "Configure a TMDB API key in Settings to browse Discover."
+                            text: !root.has_active_provider_key
+                                ? "Configure a " + root.active_provider_name + " API key in Settings to browse Discover."
+                                : root.discover_search_active
+                                    ? "No " + root.active_provider_name + " results for this search."
                                 : root.discover_query != ""
-                                    ? "No titles match “\{root.discover_query}”. Press Enter to search all of TMDB."
+                                    ? "No titles match “\{root.discover_query}”. Press Enter to search all of " + root.active_provider_name + "."
                                     : "No titles found for the selected filters.";
                             color: Theme.text_dim;
                             font-size: 13.5px;
@@ -1966,28 +2311,28 @@ export component DiscoverPage inherits FocusScope {
                         if !root.discover_loading : HorizontalLayout {
                             alignment: center;
                             spacing: 10px;
-                            if !root.discover_has_tmdb_key || root.discover_error != "" : ButtonChip {
+                            if !root.has_active_provider_key || root.discover_error != "" : ButtonChip {
                                 height: 34px;
-                                label: "TMDB Settings";
+                                label: root.active_provider_name + " Settings";
                                 icon_name: "settings";
-                                primary: !root.discover_has_tmdb_key;
+                                primary: !root.has_active_provider_key;
                                 clicked => { root.open_tmdb_settings(); }
                             }
-                            if root.discover_has_tmdb_key && root.discover_error != "" : ButtonChip {
+                            if root.has_active_provider_key && root.discover_error != "" : ButtonChip {
                                 height: 34px;
                                 label: "Retry";
                                 icon_name: "refresh";
                                 primary: true;
                                 clicked => { root.discover_refresh(true); }
                             }
-                            if root.discover_has_tmdb_key && root.discover_query != "" : ButtonChip {
+                            if root.has_active_provider_key && root.discover_query != "" : ButtonChip {
                                 height: 34px;
-                                label: "Search TMDB";
+                                label: "Search " + root.active_provider_name;
                                 icon_name: "search";
                                 primary: true;
                                 clicked => { root.discover_search_submitted(); }
                             }
-                            if root.discover_has_tmdb_key && root.has_discover_filters : ButtonChip {
+                            if root.has_active_provider_key && root.has_discover_filters : ButtonChip {
                                 height: 34px;
                                 label: "Clear filters";
                                 clicked => { root.clear_discover_filters(); }
@@ -2134,6 +2479,29 @@ export component DiscoverPage inherits FocusScope {
                                     }
                                 }
                             }
+
+                            // Bottom multi-platform ratings strip on MDBList cards
+                            if item.ratings_summary != "" : Rectangle {
+                                x: 0px;
+                                y: parent.height - 26px;
+                                width: parent.width;
+                                height: 26px;
+                                background: @linear-gradient(180deg, #0B0B0F00 0%, #0B0B0FD9 42%, #0B0B0FF2 100%);
+
+                                Text {
+                                    x: 8px;
+                                    y: 5px;
+                                    width: parent.width - 16px;
+                                    height: 16px;
+                                    text: item.ratings_summary;
+                                    color: #DDDDE6;
+                                    font-size: 10px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    font-family: Theme.mono_font;
+                                }
+                            }
                         }
 
                         // Card title + year/genre meta below poster
@@ -2180,7 +2548,7 @@ export component DiscoverPage inherits FocusScope {
 
                         for item[idx] in root.whats_new_items : Rectangle {
                             width: parent.width;
-                            height: 82px;
+                            height: item.ratings.length > 0 ? 100px : 82px;
                             background: lr-t.has-hover ? #ffffff05 : transparent;
 
                             lr-t := TouchArea {
@@ -2276,6 +2644,29 @@ export component DiscoverPage inherits FocusScope {
                                                 }
                                             }
                                         }
+                                        if item.certification != "" : VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                height: 18px;
+                                                width: lc-t.preferred-width + 10px;
+                                                border-radius: 4px;
+                                                border-width: 1px;
+                                                border-color: #2E2E37;
+                                                background: #17171D;
+
+                                                lc-t := Text {
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    text: item.certification;
+                                                    color: #B4B4C2;
+                                                    font-size: 10px;
+                                                    font-weight: 500;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                    font-family: Theme.mono_font;
+                                                }
+                                            }
+                                        }
                                     }
 
                                     Text {
@@ -2284,6 +2675,50 @@ export component DiscoverPage inherits FocusScope {
                                         font-size: 12px;
                                         overflow: elide;
                                         font-family: Theme.ui_font;
+                                    }
+
+                                    if item.ratings.length > 0 : HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: start;
+
+                                        for rb[rbi] in item.ratings : Rectangle {
+                                            visible: rbi < 6;
+                                            height: rbi < 6 ? 19px : 0px;
+                                            width: rbi < 6 ? rb-row.preferred-width : 0px;
+                                            border-radius: 4px;
+                                            border-width: rbi < 6 ? 1px : 0px;
+                                            border-color: #26262E;
+                                            background: #14141B;
+
+                                            rb-row := HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 6px;
+                                                spacing: 4px;
+                                                height: parent.height;
+
+                                                Text {
+                                                    text: rb.short_label;
+                                                    color: #8A8A96;
+                                                    font-size: 10px;
+                                                    font-weight: 500;
+                                                    vertical-alignment: center;
+                                                    font-family: Theme.ui_font;
+                                                }
+
+                                                Text {
+                                                    text: rb.value;
+                                                    color: rb.tone == 1 ? #C4B5FD :
+                                                        rb.tone == 2 ? #FBBF24 :
+                                                        rb.tone == 3 ? #4ADE80 :
+                                                        rb.tone == 4 ? #FBBF24 :
+                                                        rb.tone == 5 ? #F87171 : #EDEDF2;
+                                                    font-size: 10.5px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                    font-family: Theme.mono_font;
+                                                }
+                                            }
+                                        }
                                     }
 
                                     if item.overview != "" : Text {
@@ -2657,93 +3092,21 @@ export component DiscoverPage inherits FocusScope {
                 width: root.content_w;
                 spacing: 14px;
 
-                // Row of clickable quality filter pills (Resolution | Codec | Dynamic range + Clear)
-                HorizontalLayout {
+                // Narrow-window fallback row for quality filter pills (sits inline in Row 2 when wide)
+                if root.narrow_torrents_bar : HorizontalLayout {
                     width: root.content_w;
                     height: 32px;
-                    spacing: 6px;
+                    spacing: 8px;
 
-                    VerticalLayout {
-                        alignment: center;
-                        FilterChipPill { label: "2160p"; active: root.f2160p; clicked => { root.f2160p = !root.f2160p; root.magnet_filter_changed(); } }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        FilterChipPill { label: "1080p"; active: root.f1080p; clicked => { root.f1080p = !root.f1080p; root.magnet_filter_changed(); } }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        FilterChipPill { label: "720p"; active: root.f720p; clicked => { root.f720p = !root.f720p; root.magnet_filter_changed(); } }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        padding-left: 2px;
-                        padding-right: 2px;
-                        Rectangle { width: 1px; height: 16px; background: #26262E; }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        FilterChipPill { label: "x265"; active: root.fx265; clicked => { root.fx265 = !root.fx265; root.magnet_filter_changed(); } }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        FilterChipPill { label: "x264"; active: root.fx264; clicked => { root.fx264 = !root.fx264; root.magnet_filter_changed(); } }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        padding-left: 2px;
-                        padding-right: 2px;
-                        Rectangle { width: 1px; height: 16px; background: #26262E; }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        FilterChipPill { label: "HDR"; active: root.fhdr; clicked => { root.fhdr = !root.fhdr; root.magnet_filter_changed(); } }
-                    }
-
-                    if root.active_filter_count > 0 : VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            height: 30px;
-                            width: mclr-t.preferred-width + 14px;
-                            background: transparent;
-
-                            mclr-t := Text {
-                                x: 7px;
-                                y: 0px;
-                                height: parent.height;
-                                text: "Clear";
-                                color: mclr-touch.has-hover ? #EDEDF2 : #9A9AA6;
-                                font-size: 12.5px;
-                                font-weight: 500;
-                                vertical-alignment: center;
-                                font-family: Theme.ui_font;
-                            }
-
-                            Rectangle {
-                                x: 7px;
-                                y: parent.height - 6px;
-                                width: mclr-t.preferred-width;
-                                height: 1px;
-                                background: mclr-touch.has-hover ? #EDEDF2 : #9A9AA688;
-                            }
-
-                            mclr-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.f2160p = false;
-                                    root.f1080p = false;
-                                    root.f720p = false;
-                                    root.fx265 = false;
-                                    root.fx264 = false;
-                                    root.fhdr = false;
-                                    root.magnet_filter_changed();
-                                }
-                            }
-                        }
+                    TorrentFilterPills {
+                        f2160p <=> root.f2160p;
+                        f1080p <=> root.f1080p;
+                        f720p <=> root.f720p;
+                        fx265 <=> root.fx265;
+                        fx264 <=> root.fx264;
+                        fhdr <=> root.fhdr;
+                        active_filter_count: root.active_filter_count;
+                        changed => { root.magnet_filter_changed(); }
                     }
 
                     Rectangle { horizontal-stretch: 1; }
@@ -2956,12 +3319,14 @@ export component DiscoverPage inherits FocusScope {
                         spacing: 2px;
                         MenuOptionRow {
                             horizontal-stretch: 1;
+                            enabled: root.genre_available(row.lid);
                             label: row.l;
                             selected: root.discover_genre_id == row.lid;
                             clicked => { root.select_genre(row.lid); }
                         }
                         MenuOptionRow {
                             horizontal-stretch: 1;
+                            enabled: root.genre_available(row.rid);
                             label: row.r;
                             selected: root.discover_genre_id == row.rid;
                             clicked => { root.select_genre(row.rid); }
@@ -3008,76 +3373,141 @@ export component DiscoverPage inherits FocusScope {
                     spacing: 2px;
 
                     MenuOptionRow {
-                        label: "Film name";
+                        label: root.discover_is_tv ? "Show name" : "Film name";
                         selected: root.discover_sort == "name";
                         clicked => { root.select_sort("name"); }
                     }
 
-                    Rectangle {
-                        height: 26px;
-                        Text {
-                            x: 10px;
-                            y: 8px;
-                            text: "RELEASE DATE";
-                            color: #8A8A96;
-                            font-size: 11px;
-                            font-weight: 600;
-                            letter-spacing: 0.7px;
-                            font-family: Theme.ui_font;
-                        }
-                    }
-                    MenuOptionRow { label: "Newest first"; indented: true; selected: root.discover_sort == "date-new"; clicked => { root.select_sort("date-new"); } }
-                    MenuOptionRow { label: "Earliest first"; indented: true; selected: root.discover_sort == "date-old"; clicked => { root.select_sort("date-old"); } }
+                    // ── TMDB Sort Options ──
+                    if root.discover_provider == 0 : VerticalLayout {
+                        spacing: 2px;
 
-                    Rectangle {
-                        height: 26px;
-                        Text {
-                            x: 10px;
-                            y: 8px;
-                            text: "AVERAGE RATING";
-                            color: #8A8A96;
-                            font-size: 11px;
-                            font-weight: 600;
-                            letter-spacing: 0.7px;
-                            font-family: Theme.ui_font;
+                        Rectangle {
+                            height: 26px;
+                            Text {
+                                x: 10px;
+                                y: 8px;
+                                text: "RELEASE DATE";
+                                color: #8A8A96;
+                                font-size: 11px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                font-family: Theme.ui_font;
+                            }
                         }
-                    }
-                    MenuOptionRow { label: "Highest first"; indented: true; selected: root.discover_sort == "rate-high"; clicked => { root.select_sort("rate-high"); } }
-                    MenuOptionRow { label: "Lowest first"; indented: true; selected: root.discover_sort == "rate-low"; clicked => { root.select_sort("rate-low"); } }
+                        MenuOptionRow { label: "Newest first"; indented: true; selected: root.discover_sort == "date-new"; clicked => { root.select_sort("date-new"); } }
+                        MenuOptionRow { label: "Earliest first"; indented: true; selected: root.discover_sort == "date-old"; clicked => { root.select_sort("date-old"); } }
 
-                    Rectangle {
-                        height: 26px;
-                        Text {
-                            x: 10px;
-                            y: 8px;
-                            text: "FILM LENGTH";
-                            color: #8A8A96;
-                            font-size: 11px;
-                            font-weight: 600;
-                            letter-spacing: 0.7px;
-                            font-family: Theme.ui_font;
+                        Rectangle {
+                            height: 26px;
+                            Text {
+                                x: 10px;
+                                y: 8px;
+                                text: "AVERAGE RATING";
+                                color: #8A8A96;
+                                font-size: 11px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                font-family: Theme.ui_font;
+                            }
                         }
-                    }
-                    MenuOptionRow { label: "Shortest first"; indented: true; selected: root.discover_sort == "len-short"; clicked => { root.select_sort("len-short"); } }
-                    MenuOptionRow { label: "Longest first"; indented: true; selected: root.discover_sort == "len-long"; clicked => { root.select_sort("len-long"); } }
+                        MenuOptionRow { label: "Highest first"; indented: true; selected: root.discover_sort == "rate-high"; clicked => { root.select_sort("rate-high"); } }
+                        MenuOptionRow { label: "Lowest first"; indented: true; selected: root.discover_sort == "rate-low"; clicked => { root.select_sort("rate-low"); } }
 
-                    Rectangle {
-                        height: 26px;
-                        Text {
-                            x: 10px;
-                            y: 8px;
-                            text: "POPULARITY";
-                            color: #8A8A96;
-                            font-size: 11px;
-                            font-weight: 600;
-                            letter-spacing: 0.7px;
-                            font-family: Theme.ui_font;
+                        Rectangle {
+                            height: 26px;
+                            Text {
+                                x: 10px;
+                                y: 8px;
+                                text: "FILM LENGTH";
+                                color: #8A8A96;
+                                font-size: 11px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                font-family: Theme.ui_font;
+                            }
                         }
+                        MenuOptionRow { label: "Shortest first"; indented: true; selected: root.discover_sort == "len-short"; clicked => { root.select_sort("len-short"); } }
+                        MenuOptionRow { label: "Longest first"; indented: true; selected: root.discover_sort == "len-long"; clicked => { root.select_sort("len-long"); } }
+
+                        Rectangle {
+                            height: 26px;
+                            Text {
+                                x: 10px;
+                                y: 8px;
+                                text: "POPULARITY";
+                                color: #8A8A96;
+                                font-size: 11px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                font-family: Theme.ui_font;
+                            }
+                        }
+                        MenuOptionRow { label: "All time"; indented: true; selected: root.discover_sort == "pop-all"; clicked => { root.select_sort("pop-all"); } }
+                        MenuOptionRow { label: "This week"; indented: true; selected: root.discover_sort == "pop-week"; clicked => { root.select_sort("pop-week"); } }
+                        MenuOptionRow { label: "This month"; indented: true; selected: root.discover_sort == "pop-month"; clicked => { root.select_sort("pop-month"); } }
+                        MenuOptionRow { label: "This year"; indented: true; selected: root.discover_sort == "pop-year"; clicked => { root.select_sort("pop-year"); } }
                     }
-                    MenuOptionRow { label: "All time"; indented: true; selected: root.discover_sort == "pop-all"; clicked => { root.select_sort("pop-all"); } }
-                    MenuOptionRow { label: "This week"; indented: true; selected: root.discover_sort == "pop-week"; clicked => { root.select_sort("pop-week"); } }
-                    MenuOptionRow { label: "This month"; indented: true; selected: root.discover_sort == "pop-month"; clicked => { root.select_sort("pop-month"); } }
-                    MenuOptionRow { label: "This year"; indented: true; selected: root.discover_sort == "pop-year"; clicked => { root.select_sort("pop-year"); } }
+
+                    // ── MDBList Sort Options ──
+                    if root.discover_provider == 1 : VerticalLayout {
+                        spacing: 2px;
+
+                        Rectangle {
+                            height: 26px;
+                            Text {
+                                x: 10px;
+                                y: 8px;
+                                text: "RATINGS & SCORES";
+                                color: #8A8A96;
+                                font-size: 11px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                font-family: Theme.ui_font;
+                            }
+                        }
+                        MenuOptionRow { label: "MDBList score"; indented: true; selected: root.discover_sort == "mdb-score" || root.discover_sort == "rate-high"; clicked => { root.select_sort("mdb-score"); } }
+                        MenuOptionRow { label: "Average score"; indented: true; selected: root.discover_sort == "mdb-avg"; clicked => { root.select_sort("mdb-avg"); } }
+                        MenuOptionRow { label: "IMDb rating"; indented: true; selected: root.discover_sort == "mdb-imdb"; clicked => { root.select_sort("mdb-imdb"); } }
+                        MenuOptionRow { label: "IMDb votes"; indented: true; selected: root.discover_sort == "mdb-imdb-votes"; clicked => { root.select_sort("mdb-imdb-votes"); } }
+                        MenuOptionRow { label: "Rotten Tomatoes"; indented: true; selected: root.discover_sort == "mdb-rt"; clicked => { root.select_sort("mdb-rt"); } }
+                        MenuOptionRow { label: "RT Audience"; indented: true; selected: root.discover_sort == "mdb-rt-aud"; clicked => { root.select_sort("mdb-rt-aud"); } }
+                        MenuOptionRow { label: "Metacritic"; indented: true; selected: root.discover_sort == "mdb-meta"; clicked => { root.select_sort("mdb-meta"); } }
+                        MenuOptionRow { label: "Letterboxd"; indented: true; selected: root.discover_sort == "mdb-lb"; clicked => { root.select_sort("mdb-lb"); } }
+
+                        Rectangle {
+                            height: 26px;
+                            Text {
+                                x: 10px;
+                                y: 8px;
+                                text: "POPULARITY";
+                                color: #8A8A96;
+                                font-size: 11px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                font-family: Theme.ui_font;
+                            }
+                        }
+                        MenuOptionRow { label: "TMDb popular"; indented: true; selected: root.discover_sort == "pop-month"; clicked => { root.select_sort("pop-month"); } }
+                        MenuOptionRow { label: "IMDb popular"; indented: true; selected: root.discover_sort == "mdb-imdb-pop"; clicked => { root.select_sort("mdb-imdb-pop"); } }
+
+                        Rectangle {
+                            height: 26px;
+                            Text {
+                                x: 10px;
+                                y: 8px;
+                                text: "RELEASE DATE";
+                                color: #8A8A96;
+                                font-size: 11px;
+                                font-weight: 600;
+                                letter-spacing: 0.7px;
+                                font-family: Theme.ui_font;
+                            }
+                        }
+                        MenuOptionRow { label: "Newest release"; indented: true; selected: root.discover_sort == "date-new"; clicked => { root.select_sort("date-new"); } }
+                        MenuOptionRow { label: "Digital release"; indented: true; selected: root.discover_sort == "mdb-digital"; clicked => { root.select_sort("mdb-digital"); } }
+                        MenuOptionRow { label: "Earliest release"; indented: true; selected: root.discover_sort == "date-old"; clicked => { root.select_sort("date-old"); } }
+                    }
                 }
             }
         }
@@ -3258,6 +3688,27 @@ export component DiscoverPage inherits FocusScope {
                                         font-family: Theme.mono_font;
                                     }
 
+                                    if root.detail.certification != "" : Rectangle {
+                                        height: 18px;
+                                        width: cert-bd.preferred-width + 10px;
+                                        border-radius: 4px;
+                                        border-width: 1px;
+                                        border-color: #2E2E37;
+                                        background: #17171D;
+
+                                        cert-bd := Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: root.detail.certification;
+                                            color: #C9C9D1;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            font-family: Theme.mono_font;
+                                        }
+                                    }
+
                                     if root.detail.in_library : Rectangle {
                                         height: 18px;
                                         width: lib-bd.preferred-width + 10px;
@@ -3309,14 +3760,14 @@ export component DiscoverPage inherits FocusScope {
                                 }
                             }
 
-                            // Right-aligned TMDB score box (matching discover.html)
-                            if root.detail.tmdb_rating != "" : VerticalLayout {
+                            // Right-aligned hero score box (MDBList score when available, else TMDB)
+                            if (root.has_detail_mdblist_score || root.has_detail_tmdb_rating) : VerticalLayout {
                                 alignment: end;
                                 padding-bottom: 4px;
                                 spacing: 4px;
 
                                 Rectangle {
-                                    width: 62px;
+                                    width: 66px;
                                     height: 62px;
                                     border-radius: 14px;
                                     border-width: 1px;
@@ -3326,9 +3777,9 @@ export component DiscoverPage inherits FocusScope {
                                     Text {
                                         width: parent.width;
                                         height: parent.height;
-                                        text: root.detail.tmdb_rating;
+                                        text: root.has_detail_mdblist_score ? root.detail.mdblist_score : root.detail.tmdb_rating;
                                         color: #C4B5FD;
-                                        font-size: 21px;
+                                        font-size: root.has_detail_mdblist_score ? 19px : 21px;
                                         font-weight: 600;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -3337,12 +3788,12 @@ export component DiscoverPage inherits FocusScope {
                                 }
 
                                 Text {
-                                    width: 62px;
-                                    text: "TMDB";
+                                    width: 66px;
+                                    text: root.has_detail_mdblist_score ? "MDBLIST" : "TMDB";
                                     color: #9A9AA6;
-                                    font-size: 11px;
+                                    font-size: 10.5px;
                                     horizontal-alignment: center;
-                                    font-family: Theme.ui_font;
+                                    font-family: Theme.mono_font;
                                 }
                             }
                         }
@@ -3455,6 +3906,42 @@ export component DiscoverPage inherits FocusScope {
                                     }
                                 }
 
+                                // Watch trailer button (from MDBList trailer link)
+                                if root.detail.trailer_url != "" : Rectangle {
+                                    height: 36px;
+                                    width: mtr-row.preferred-width;
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: mtr-t.has-hover ? #343440 : #26262E;
+                                    background: mtr-t.has-hover ? #1A1A21 : #121217;
+
+                                    mtr-row := HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        spacing: 8px;
+                                        height: parent.height;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Icon { name: "play"; icon_size: 13px; tint: #9A9AA6; }
+                                        }
+
+                                        Text {
+                                            text: "Trailer";
+                                            color: #E6E6EB;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+                                    }
+
+                                    mtr-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.open_url(root.detail.trailer_url); }
+                                    }
+                                }
+
                                 if root.detail.loading : VerticalLayout {
                                     alignment: center;
                                     padding-left: 6px;
@@ -3471,8 +3958,43 @@ export component DiscoverPage inherits FocusScope {
                                 font-family: Theme.ui_font;
                             }
 
-                            // Ratings section (only real populated ratings)
-                            if (root.detail.tmdb_rating != "" || root.detail.imdb_rating != "") : VerticalLayout {
+                            // Awards callout (from MDBList)
+                            if root.detail.awards != "" : Rectangle {
+                                height: aw-col.preferred-height;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: #fbbf2433;
+                                background: #fbbf2410;
+
+                                aw-col := VerticalLayout {
+                                    width: parent.width;
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 9px;
+                                    padding-bottom: 9px;
+                                    spacing: 3px;
+
+                                    Text {
+                                        text: "AWARDS";
+                                        color: #FBBF24;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        letter-spacing: 0.7px;
+                                        font-family: Theme.mono_font;
+                                    }
+
+                                    Text {
+                                        text: root.detail.awards;
+                                        color: #E6E6EB;
+                                        font-size: 12.5px;
+                                        wrap: word-wrap;
+                                        font-family: Theme.ui_font;
+                                    }
+                                }
+                            }
+
+                            // Multi-platform Ratings section (all MDBList + TMDB + IMDb ratings)
+                            if (root.detail.ratings.length > 0) : VerticalLayout {
                                 spacing: 10px;
 
                                 Text {
@@ -3484,71 +4006,61 @@ export component DiscoverPage inherits FocusScope {
                                     font-family: Theme.ui_font;
                                 }
 
+                                ratings-grid := Rectangle {
+                                    property <int> cols: max(2, floor((self.width + 10px) / 146px));
+                                    property <length> cell_w: (self.width - (self.cols - 1) * 10px) / self.cols;
+                                    property <int> rows: ceil(root.detail.ratings.length / self.cols);
+
+                                    height: self.rows * 76px + max(0px, (self.rows - 1) * 10px);
+                                    background: transparent;
+
+                                    for r[ri] in root.detail.ratings : RatingScoreCard {
+                                        x: mod(ri, ratings-grid.cols) * (ratings-grid.cell_w + 10px);
+                                        y: floor(ri / ratings-grid.cols) * 86px;
+                                        width: ratings-grid.cell_w;
+                                        rating: r;
+                                        open_url(u) => { root.open_url(u); }
+                                    }
+                                }
+                            }
+
+                            // Keywords / tags (from MDBList)
+                            if (root.detail.keywords.length > 0) : VerticalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: "TAGS";
+                                    color: #8A8A96;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    letter-spacing: 0.7px;
+                                    font-family: Theme.ui_font;
+                                }
+
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: 6px;
                                     alignment: start;
 
-                                    if root.detail.tmdb_rating != "" : Rectangle {
-                                        width: 156px;
-                                        height: 76px;
-                                        border-radius: 8px;
-                                        border-width: 1px;
-                                        border-color: #1E1E25;
-                                        background: #101015;
+                                    for kw[ki] in root.detail.keywords : Rectangle {
+                                        visible: ki < 6;
+                                        height: ki < 6 ? 24px : 0px;
+                                        width: ki < 6 ? min(130px, kw-t.preferred-width + 18px) : 0px;
+                                        border-radius: 12px;
+                                        border-width: ki < 6 ? 1px : 0px;
+                                        border-color: #24242C;
+                                        background: #131319;
 
-                                        VerticalLayout {
-                                            width: parent.width;
+                                        kw-t := Text {
+                                            x: 9px;
+                                            width: parent.width - 18px;
                                             height: parent.height;
-                                            padding: 10px;
-                                            spacing: 3px;
-
-                                            Text { text: "TMDb"; color: #9A9AA6; font-size: 12px; font-family: Theme.ui_font; }
-
-                                            HorizontalLayout {
-                                                spacing: 2px;
-                                                alignment: start;
-                                                Text { text: root.detail.tmdb_rating; color: #EDEDF2; font-size: 18px; font-weight: 600; font-family: Theme.mono_font; }
-                                                Text { text: "/10"; color: #8A8A96; font-size: 12px; vertical-alignment: bottom; font-family: Theme.mono_font; }
-                                            }
-
-                                            if root.detail.tmdb_votes != "" : Text {
-                                                text: root.detail.tmdb_votes + " votes";
-                                                color: #8A8A96;
-                                                font-size: 11px;
-                                                font-family: Theme.ui_font;
-                                            }
-                                        }
-                                    }
-
-                                    if root.detail.imdb_rating != "" : Rectangle {
-                                        width: 156px;
-                                        height: 76px;
-                                        border-radius: 8px;
-                                        border-width: 1px;
-                                        border-color: #1E1E25;
-                                        background: #101015;
-
-                                        VerticalLayout {
-                                            width: parent.width;
-                                            height: parent.height;
-                                            padding: 10px;
-                                            spacing: 3px;
-
-                                            Text { text: "IMDb"; color: #9A9AA6; font-size: 12px; font-family: Theme.ui_font; }
-
-                                            HorizontalLayout {
-                                                spacing: 2px;
-                                                alignment: start;
-                                                Text { text: root.detail.imdb_rating; color: #EDEDF2; font-size: 18px; font-weight: 600; font-family: Theme.mono_font; }
-                                                Text { text: "/10"; color: #8A8A96; font-size: 12px; vertical-alignment: bottom; font-family: Theme.mono_font; }
-                                            }
-
-                                            if root.detail.imdb_votes != "" : Text {
-                                                text: root.detail.imdb_votes + " votes";
-                                                color: #8A8A96;
-                                                font-size: 11px;
-                                                font-family: Theme.ui_font;
-                                            }
+                                            text: kw;
+                                            color: #9A9AA6;
+                                            font-size: 11px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            font-family: Theme.ui_font;
                                         }
                                     }
                                 }
@@ -3580,14 +4092,97 @@ export component DiscoverPage inherits FocusScope {
                                 }
 
                                 if root.detail.release_date != "" : DetailFactRow { label: "Released"; value: root.detail.release_date; }
+                                if root.detail.digital_release != "" : DetailFactRow { label: "Digital"; value: root.detail.digital_release; }
                                 if root.detail.runtime != "" : DetailFactRow { label: "Runtime"; value: root.detail.runtime; }
+                                if root.detail.certification != "" : DetailFactRow { label: "Rated"; value: root.detail.certification; }
+                                if root.detail.age_rating != "" : DetailFactRow { label: "Age"; value: root.detail.age_rating; }
                                 if root.detail.status != "" : DetailFactRow { label: "Status"; value: root.detail.status; }
                                 if root.detail.language != "" : DetailFactRow { label: "Language"; value: root.detail.language; }
                                 if root.detail.country != "" : DetailFactRow { label: "Country"; value: root.detail.country; }
                                 if root.detail.seasons != "" : DetailFactRow { label: "Seasons"; value: root.detail.seasons; }
                                 if root.detail.episodes != "" : DetailFactRow { label: "Episodes"; value: root.detail.episodes; }
+                                if root.detail.last_episode != "" : DetailFactRow { label: "Last aired"; value: root.detail.last_episode; }
+                                if root.detail.next_episode != "" : DetailFactRow { label: "Next ep"; value: root.detail.next_episode; }
                                 if root.detail.network != "" : DetailFactRow { label: "Network"; value: root.detail.network; }
                                 if root.detail.studio != "" : DetailFactRow { label: "Studio"; value: root.detail.studio; }
+                                if root.detail.budget != "" : DetailFactRow { label: "Budget"; value: root.detail.budget; }
+                                if root.detail.revenue != "" : DetailFactRow { label: "Box office"; value: root.detail.revenue; }
+                            }
+
+                            // Streaming availability chips (from MDBList streams / watch_providers)
+                            if root.detail.streams.length > 0 : VerticalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: "WHERE TO STREAM";
+                                    color: #8A8A96;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    letter-spacing: 0.7px;
+                                    font-family: Theme.ui_font;
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: start;
+
+                                        for st[si] in root.detail.streams : Rectangle {
+                                            visible: si < 2;
+                                            height: si < 2 ? 24px : 0px;
+                                            width: si < 2 ? min(120px, st-t1.preferred-width + 18px) : 0px;
+                                            border-radius: 6px;
+                                            border-width: si < 2 ? 1px : 0px;
+                                            border-color: #A78BFA44;
+                                            background: #A78BFA14;
+
+                                            st-t1 := Text {
+                                                x: 9px;
+                                                width: parent.width - 18px;
+                                                height: parent.height;
+                                                text: st;
+                                                color: #C4B5FD;
+                                                font-size: 11.5px;
+                                                font-weight: 500;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                font-family: Theme.ui_font;
+                                            }
+                                        }
+                                    }
+
+                                    if root.detail.streams.length > 2 : HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: start;
+
+                                        for st[si] in root.detail.streams : Rectangle {
+                                            visible: si >= 2 && si < 4;
+                                            height: si >= 2 && si < 4 ? 24px : 0px;
+                                            width: si >= 2 && si < 4 ? min(120px, st-t2.preferred-width + 18px) : 0px;
+                                            border-radius: 6px;
+                                            border-width: si >= 2 && si < 4 ? 1px : 0px;
+                                            border-color: #A78BFA44;
+                                            background: #A78BFA14;
+
+                                            st-t2 := Text {
+                                                x: 9px;
+                                                width: parent.width - 18px;
+                                                height: parent.height;
+                                                text: st;
+                                                color: #C4B5FD;
+                                                font-size: 11.5px;
+                                                font-weight: 500;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                font-family: Theme.ui_font;
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             // Genres chips
@@ -3665,59 +4260,102 @@ export component DiscoverPage inherits FocusScope {
                                 }
                             }
 
-                            // External links (TMDb, IMDb, Letterboxd)
-                            HorizontalLayout {
-                                spacing: 14px;
-                                alignment: start;
+                            // External links (TMDb, IMDb, Letterboxd, Trakt, MDBList)
+                            VerticalLayout {
+                                spacing: 6px;
 
-                                if root.detail.tmdb_id > 0 : Rectangle {
-                                    height: 20px;
-                                    width: lnk-tmdb.preferred-width;
-                                    lnk-tmdb := Text {
-                                        text: "TMDb";
-                                        color: lnk-tmdb-t.has-hover ? #EDEDF2 : #C4B5FD;
-                                        font-size: 12px;
-                                        font-weight: 500;
-                                        vertical-alignment: center;
-                                        font-family: Theme.ui_font;
+                                HorizontalLayout {
+                                    spacing: 14px;
+                                    alignment: start;
+
+                                    if root.detail.tmdb_id > 0 : Rectangle {
+                                        height: 20px;
+                                        width: lnk-tmdb.preferred-width;
+                                        lnk-tmdb := Text {
+                                            text: "TMDb";
+                                            color: lnk-tmdb-t.has-hover ? #EDEDF2 : #C4B5FD;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+                                        lnk-tmdb-t := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open_external("tmdb", root.detail.tmdb_id, root.detail.is_tv, root.detail.imdb_id); }
+                                        }
                                     }
-                                    lnk-tmdb-t := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.open_external("tmdb", root.detail.tmdb_id, root.detail.is_tv, root.detail.imdb_id); }
+
+                                    if root.detail.imdb_id != "" : Rectangle {
+                                        height: 20px;
+                                        width: lnk-imdb.preferred-width;
+                                        lnk-imdb := Text {
+                                            text: "IMDb";
+                                            color: lnk-imdb-t.has-hover ? #EDEDF2 : #C4B5FD;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+                                        lnk-imdb-t := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open_external("imdb", root.detail.tmdb_id, root.detail.is_tv, root.detail.imdb_id); }
+                                        }
+                                    }
+
+                                    if root.detail.tmdb_id > 0 && !root.detail.is_tv : Rectangle {
+                                        height: 20px;
+                                        width: lnk-lb.preferred-width;
+                                        lnk-lb := Text {
+                                            text: "Letterboxd";
+                                            color: lnk-lb-t.has-hover ? #EDEDF2 : #C4B5FD;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+                                        lnk-lb-t := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open_external("letterboxd", root.detail.tmdb_id, root.detail.is_tv, root.detail.imdb_id); }
+                                        }
                                     }
                                 }
 
-                                if root.detail.imdb_id != "" : Rectangle {
-                                    height: 20px;
-                                    width: lnk-imdb.preferred-width;
-                                    lnk-imdb := Text {
-                                        text: "IMDb";
-                                        color: lnk-imdb-t.has-hover ? #EDEDF2 : #C4B5FD;
-                                        font-size: 12px;
-                                        font-weight: 500;
-                                        vertical-alignment: center;
-                                        font-family: Theme.ui_font;
-                                    }
-                                    lnk-imdb-t := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.open_external("imdb", root.detail.tmdb_id, root.detail.is_tv, root.detail.imdb_id); }
-                                    }
-                                }
+                                if (root.detail.trakt_url != "" || root.detail.mdblist_url != "") : HorizontalLayout {
+                                    spacing: 14px;
+                                    alignment: start;
 
-                                if root.detail.tmdb_id > 0 && !root.detail.is_tv : Rectangle {
-                                    height: 20px;
-                                    width: lnk-lb.preferred-width;
-                                    lnk-lb := Text {
-                                        text: "Letterboxd";
-                                        color: lnk-lb-t.has-hover ? #EDEDF2 : #C4B5FD;
-                                        font-size: 12px;
-                                        font-weight: 500;
-                                        vertical-alignment: center;
-                                        font-family: Theme.ui_font;
+                                    if root.detail.trakt_url != "" : Rectangle {
+                                        height: 20px;
+                                        width: lnk-trakt.preferred-width;
+                                        lnk-trakt := Text {
+                                            text: "Trakt";
+                                            color: lnk-trakt-t.has-hover ? #EDEDF2 : #C4B5FD;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+                                        lnk-trakt-t := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open_url(root.detail.trakt_url); }
+                                        }
                                     }
-                                    lnk-lb-t := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.open_external("letterboxd", root.detail.tmdb_id, root.detail.is_tv, root.detail.imdb_id); }
+
+                                    if root.detail.mdblist_url != "" : Rectangle {
+                                        height: 20px;
+                                        width: lnk-mdb.preferred-width;
+                                        lnk-mdb := Text {
+                                            text: "MDBList";
+                                            color: lnk-mdb-t.has-hover ? #EDEDF2 : #C4B5FD;
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+                                        lnk-mdb-t := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open_url(root.detail.mdblist_url); }
+                                        }
                                     }
                                 }
                             }
@@ -3744,14 +4382,21 @@ export component DiscoverPage inherits FocusScope {
                         }
 
                         if root.detail.release_date != "" : DetailFactRow { label: "Released"; value: root.detail.release_date; }
+                        if root.detail.digital_release != "" : DetailFactRow { label: "Digital"; value: root.detail.digital_release; }
                         if root.detail.runtime != "" : DetailFactRow { label: "Runtime"; value: root.detail.runtime; }
+                        if root.detail.certification != "" : DetailFactRow { label: "Rated"; value: root.detail.certification; }
+                        if root.detail.age_rating != "" : DetailFactRow { label: "Age"; value: root.detail.age_rating; }
                         if root.detail.status != "" : DetailFactRow { label: "Status"; value: root.detail.status; }
                         if root.detail.language != "" : DetailFactRow { label: "Language"; value: root.detail.language; }
                         if root.detail.country != "" : DetailFactRow { label: "Country"; value: root.detail.country; }
                         if root.detail.seasons != "" : DetailFactRow { label: "Seasons"; value: root.detail.seasons; }
                         if root.detail.episodes != "" : DetailFactRow { label: "Episodes"; value: root.detail.episodes; }
+                        if root.detail.last_episode != "" : DetailFactRow { label: "Last aired"; value: root.detail.last_episode; }
+                        if root.detail.next_episode != "" : DetailFactRow { label: "Next ep"; value: root.detail.next_episode; }
                         if root.detail.network != "" : DetailFactRow { label: "Network"; value: root.detail.network; }
                         if root.detail.studio != "" : DetailFactRow { label: "Studio"; value: root.detail.studio; }
+                        if root.detail.budget != "" : DetailFactRow { label: "Budget"; value: root.detail.budget; }
+                        if root.detail.revenue != "" : DetailFactRow { label: "Box office"; value: root.detail.revenue; }
                     }
                 }
             }

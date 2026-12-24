@@ -8,6 +8,7 @@ use crate::metadata::tvmaze::{TVMazeEpisode, TVMazeSeason, TVMazeShow};
 use crate::storage::matched_store::MatchedData;
 use crate::storage::tmdb_store::{CacheEntry, TMDBCache};
 use crate::storage::tvmaze_store::TVMazeCache;
+use std::collections::HashMap;
 
 pub(crate) fn merge_tvmaze(cache: &mut TMDBCache, matched: &mut MatchedData, maze: &TVMazeCache) {
     for (file_id, episode_id) in &mut matched.tv {
@@ -138,6 +139,151 @@ pub(crate) fn merge_tvmaze(cache: &mut TMDBCache, matched: &mut MatchedData, maz
             Err(error) => tracing::warn!("could not convert TVMaze show for display: {error}"),
         }
     }
+}
+
+// Keep provider episode IDs intact for metadata. Only the library order follows the release.
+pub(crate) fn library_order(
+    cache: &TMDBCache,
+    matched: &mut MatchedData,
+    root: &crate::putio::types::DirectoryNode,
+) -> HashMap<i32, i32> {
+    fn collect<'a>(
+        node: &'a crate::putio::types::DirectoryNode,
+        matched: &MatchedData,
+        names: &mut HashMap<String, &'a str>,
+    ) {
+        for f in &node.files {
+            let id = f.id.to_string();
+            if matched.tv.contains_key(&id) {
+                names.insert(id, &f.name);
+            }
+        }
+        for child in &node.children {
+            collect(child, matched, names);
+        }
+    }
+    let mut names = HashMap::new();
+    collect(root, matched, &mut names);
+    reconcile_order(cache, matched, &names)
+}
+
+fn title_key(title: &str) -> String {
+    title
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+pub(crate) fn reconcile_order(
+    cache: &TMDBCache,
+    matched: &mut MatchedData,
+    names: &HashMap<String, &str>,
+) -> HashMap<i32, i32> {
+    // A season may be split across sources. Only join providers on a real shared IMDb ID.
+    let mut seasons = HashMap::new();
+    let mut owners = HashMap::new();
+    for (series, sub) in &cache.tv {
+        let Ok(id) = series.parse::<i32>() else {
+            continue;
+        };
+        let identity = sub
+            .get("external_ids")
+            .and_then(|e| e.data["imdb_id"].as_str())
+            .filter(|s| {
+                s.strip_prefix("tt")
+                    .is_some_and(|n| n.len() >= 7 && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .unwrap_or(series);
+        for (key, entry) in sub {
+            if !key.starts_with("season_") || !key.ends_with("_en-US") {
+                continue;
+            }
+            let Some(episodes) = entry.data["episodes"].as_array() else {
+                continue;
+            };
+            let Some(sn) = entry.data["season_number"].as_i64() else {
+                continue;
+            };
+            let season = (identity, sn as i32);
+            let mut by_title = HashMap::new();
+            for ep in episodes {
+                let Some(eid) = ep["id"].as_i64().map(|v| v as i32).filter(|v| *v != 0) else {
+                    continue;
+                };
+                owners.insert(eid, season);
+                let name = title_key(ep["name"].as_str().unwrap_or_default());
+                // Repeated titles are ambiguous, even if their numbers differ.
+                if !name.is_empty() {
+                    by_title.entry(name).and_modify(|v| *v = 0).or_insert(eid);
+                }
+            }
+            seasons
+                .entry(season)
+                .or_insert_with(Vec::new)
+                .push((id, by_title));
+        }
+    }
+    let mut groups = HashMap::new();
+    for (file, name) in names {
+        let Some(&season) = matched.tv.get(file).and_then(|id| owners.get(id)) else {
+            continue;
+        };
+        let files = groups.entry(season).or_insert_with(Vec::new);
+        // Strip the trailing encode block, retaining parenthesized years and episode parts.
+        static RELEASE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| {
+            regex::Regex::new(r"(?i)\s*[\[(](?:\d{3,4}p|blu-?ray|web-?dl)\b").unwrap()
+        });
+        let stem = RELEASE.find(name).map_or(*name, |m| &name[..m.start()]);
+        let parsed = crate::fileparser::parse_name(stem, true);
+        let title = title_key(&parsed.episode_name);
+        files.push((file, parsed.season, parsed.episodes, title));
+    }
+    let mut order = HashMap::new();
+    for (season, files) in groups {
+        if season.1 <= 0
+            || files.iter().any(|(_, sn, nums, title)| {
+                *sn != Some(season.1) || nums.len() != 1 || nums[0] <= 0 || title.is_empty()
+            })
+        {
+            continue;
+        }
+        let providers = seasons.get_mut(&season).unwrap();
+        // Prefer the original source when complete, then TMDB for mixed matches.
+        providers.sort_by_key(|(id, _)| {
+            (
+                files
+                    .iter()
+                    .any(|(file, ..)| matched.tv[*file].signum() != id.signum()),
+                *id < 0,
+                *id,
+            )
+        });
+        for (series, titles) in providers {
+            let mut mapped = HashMap::new();
+            let mut numbers = HashMap::new();
+            let complete = files.iter().all(|(_, _, nums, title)| {
+                let Some(&id) = titles.get(title).filter(|id| **id != 0) else {
+                    return false;
+                };
+                *mapped.entry(id).or_insert(nums[0]) == nums[0]
+                    && *numbers.entry(nums[0]).or_insert(id) == id
+            });
+            if !complete {
+                continue;
+            }
+            for (file, _, _, title) in &files {
+                matched.tv.insert((*file).clone(), titles[title]);
+                matched.tv_source.insert(
+                    (*file).clone(),
+                    if *series < 0 { "tvmaze" } else { "tmdb" }.into(),
+                );
+            }
+            order.extend(mapped);
+            break;
+        }
+    }
+    order
 }
 
 fn plain_summary(value: &str) -> String {

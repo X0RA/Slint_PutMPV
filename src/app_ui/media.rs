@@ -940,6 +940,8 @@ pub(crate) fn refresh_media_ui(
         &mut matched,
         &tvmaze_store.get_cache_snapshot().unwrap_or_default(),
     );
+    let order =
+        super::media_library::library_order(&tmdb_cache, &mut matched, &tree.read().unwrap().root);
     let imdb_cache = imdb_store.get_cache_snapshot().unwrap_or_default();
     let file_state_entries = file_state.read().unwrap().entries().clone();
 
@@ -998,7 +1000,11 @@ pub(crate) fn refresh_media_ui(
                                 episode_to_series.insert(ep.id, series_id);
                                 episode_display.insert(
                                     ep.id,
-                                    (season.season_number, ep.episode_number, ep.name.clone()),
+                                    (
+                                        season.season_number,
+                                        order.get(&ep.id).copied().unwrap_or(ep.episode_number),
+                                        ep.name.clone(),
+                                    ),
                                 );
                             }
                         }
@@ -1561,6 +1567,7 @@ pub(crate) fn install(
             if let Some(rest) = file_id.strip_prefix("tv:") {
                 if let Ok(sid) = rest.parse::<i32>() {
                     app.set_tv_show_series_id(sid);
+                    app.set_tv_show_expanded_episode_idx(-1);
                     super::tv_show::refresh_tv_show_ui(
                         &app,
                         sid,

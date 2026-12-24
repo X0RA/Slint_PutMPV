@@ -321,9 +321,12 @@ fn sort_display_rows(rows: &mut [(DisplayEntry, String)], sort: i32, descending:
                     }
                 }
             };
-            kind_key(&a.0)
-                .cmp(kind_key(&b.0))
-                .then_with(|| a.0.file.name.to_lowercase().cmp(&b.0.file.name.to_lowercase()))
+            kind_key(&a.0).cmp(kind_key(&b.0)).then_with(|| {
+                a.0.file
+                    .name
+                    .to_lowercase()
+                    .cmp(&b.0.file.name.to_lowercase())
+            })
         }),
         _ => rows.sort_by(|a, b| {
             a.0.file
@@ -916,12 +919,13 @@ pub(crate) fn install(
                         match putio::folders::restore_trash_files(&client, &token, &[file_id]).await
                         {
                             Ok(()) => {
-                                let still_current = super::auth::commit_if_current(generation, || {
-                                    trash_items
-                                        .write()
-                                        .unwrap()
-                                        .retain(|item| item.id != file_id);
-                                });
+                                let still_current =
+                                    super::auth::commit_if_current(generation, || {
+                                        trash_items
+                                            .write()
+                                            .unwrap()
+                                            .retain(|item| item.id != file_id);
+                                    });
                                 if !still_current {
                                     return;
                                 }
@@ -942,11 +946,10 @@ pub(crate) fn install(
                                     }
                                     files_refreshing.store(false, Ordering::Relaxed);
                                 }
-                                let storage =
-                                    putio::oauth::fetch_account_storage(&client, &token)
-                                        .await
-                                        .ok()
-                                        .flatten();
+                                let storage = putio::oauth::fetch_account_storage(&client, &token)
+                                    .await
+                                    .ok()
+                                    .flatten();
                                 let _ = weak.upgrade_in_event_loop(move |app| {
                                     if super::auth::session_generation() != generation {
                                         return;
@@ -1002,11 +1005,10 @@ pub(crate) fn install(
                                     .write()
                                     .unwrap()
                                     .retain(|item| item.id != file_id);
-                                let storage =
-                                    putio::oauth::fetch_account_storage(&client, &token)
-                                        .await
-                                        .ok()
-                                        .flatten();
+                                let storage = putio::oauth::fetch_account_storage(&client, &token)
+                                    .await
+                                    .ok()
+                                    .flatten();
                                 let _ = weak.upgrade_in_event_loop(move |app| {
                                     if let Some(s) = storage {
                                         super::auth::apply_account_storage(&app, &s);
@@ -1115,19 +1117,17 @@ pub(crate) fn install(
                                 &app,
                                 ToastKind::Success,
                                 "Restored all",
-                                format!("Restored {count} item{}", if count == 1 { "" } else { "s" }),
+                                format!(
+                                    "Restored {count} item{}",
+                                    if count == 1 { "" } else { "s" }
+                                ),
                             );
                         });
                     }
                     Err(e) => {
                         warn!("trash restore-all failed: {e}");
                         let _ = weak.upgrade_in_event_loop(move |app| {
-                            toast::show(
-                                &app,
-                                ToastKind::Error,
-                                "Restore failed",
-                                e.to_string(),
-                            );
+                            toast::show(&app, ToastKind::Error, "Restore failed", e.to_string());
                         });
                     }
                 }

@@ -133,6 +133,20 @@ export component GlobalSearchOverlay inherits FocusScope {
     private property <int> selected_index: 0;
     private property <int> total_items: root.media_results.length + root.file_results.length + (root.query != "" ? 1 : 0);
 
+    // Scrolls so the row that just became selected is on screen.
+    function reveal(row_y: length, row_height: length) {
+        if (root.selected_index == 0) {
+            results.viewport-y = 0px;
+            return;
+        }
+        let top = row_y - results.absolute-position.y;
+        if (top < 0px) {
+            results.viewport-y -= top;
+        } else if (top + row_height > results.visible-height) {
+            results.viewport-y -= top + row_height - results.visible-height;
+        }
+    }
+
     function activate_selected() {
         if (root.selected_index >= 0 && root.selected_index < root.media_results.length) {
             root.select_result(
@@ -236,6 +250,7 @@ export component GlobalSearchOverlay inherits FocusScope {
                 selection-background-color: Theme.accent;
                 vertical-alignment: center;
                 changed text => {
+                    results.viewport-y = 0px;
                     root.selected_index = 0;
                     root.query_changed();
                 }
@@ -321,7 +336,7 @@ export component GlobalSearchOverlay inherits FocusScope {
         }
 
         // Results area
-        ScrollView {
+        results := ScrollView {
             x: 0px;
             y: 52px;
             width: parent.width;
@@ -387,6 +402,9 @@ export component GlobalSearchOverlay inherits FocusScope {
                         item: item;
                         is_media: true;
                         selected: root.selected_index == idx;
+                        changed selected => {
+                            if (self.selected) { root.reveal(self.absolute-position.y, self.height); }
+                        }
                         clicked => { root.select_result(item.kind, item.target_id); }
                     }
                 }
@@ -416,6 +434,9 @@ export component GlobalSearchOverlay inherits FocusScope {
                         item: item;
                         is_media: false;
                         selected: root.selected_index == (root.media_results.length + idx);
+                        changed selected => {
+                            if (self.selected) { root.reveal(self.absolute-position.y, self.height); }
+                        }
                         clicked => { root.select_result(item.kind, item.target_id); }
                     }
                 }
@@ -445,6 +466,9 @@ export component GlobalSearchOverlay inherits FocusScope {
 
                     Rectangle {
                         property <bool> is_selected: root.selected_index == (root.media_results.length + root.file_results.length);
+                        changed is_selected => {
+                            if (self.is_selected) { root.reveal(self.absolute-position.y, self.height); }
+                        }
                         height: 40px;
                         border-radius: 8px;
                         background: self.is_selected ? Theme.accent_soft : (torrents-touch.has-hover ? Theme.surface_hi : transparent);

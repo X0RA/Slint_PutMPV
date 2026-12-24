@@ -1516,11 +1516,11 @@ fn cached_track_meta(
         };
         list.iter().find(|m| m.id == id).cloned()
     };
-    if let Some(meta) = find(&*playback_state.lock().unwrap()) {
+    if let Some(meta) = find(&playback_state.lock().unwrap()) {
         return Some(meta);
     }
     read_tracks_cached(engine.mpv(), playback_state);
-    find(&*playback_state.lock().unwrap())
+    find(&playback_state.lock().unwrap())
 }
 
 const SCRUB_BURST: Duration = Duration::from_millis(400);
@@ -1872,6 +1872,7 @@ struct PlayerTracks {
     selected_audio: SharedString,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_property_change(
     weak: &slint::Weak<AppWindow>,
     watch_sync: &WatchSyncService,

@@ -141,9 +141,9 @@ impl TMDBAPI {
                 entry.media_type = default_type.into();
             }
         }
-        parsed
-            .results
-            .retain(|e| e.id != 0 && e.media_type != "person" && !e.display_title().trim().is_empty());
+        parsed.results.retain(|e| {
+            e.id != 0 && e.media_type != "person" && !e.display_title().trim().is_empty()
+        });
 
         Ok(DiscoverBrowsePage {
             page: parsed.page.max(page),
@@ -171,7 +171,9 @@ impl TMDBAPI {
         );
 
         let mut first_err: Option<anyhow::Error> = None;
-        let mut take_results = |res: Result<Value>, default_tv: Option<bool>| -> Vec<DiscoverChartEntry> {
+        let mut take_results = |res: Result<Value>,
+                                default_tv: Option<bool>|
+         -> Vec<DiscoverChartEntry> {
             match res {
                 Ok(val) => serde_json::from_value::<DiscoverChartResponse>(val)
                     .map(|r| {
@@ -224,6 +226,10 @@ impl TMDBAPI {
             trending_week,
             coming_soon,
         })
+    }
+
+    pub fn series_snapshot(&self, id: i32) -> TMDBCache {
+        self.cache.series_snapshot(id)
     }
 
     pub fn get_cache_snapshot(&self) -> Result<TMDBCache> {
@@ -427,9 +433,10 @@ impl TMDBAPI {
         if is_bearer {
             req = req.bearer_auth(&key);
         }
-        let resp = req.send().await?;
+        // A v3 API key is part of the request URL; keep it out of error messages.
+        let resp = req.send().await.map_err(reqwest::Error::without_url)?;
         let status = resp.status();
-        let body = resp.bytes().await?;
+        let body = resp.bytes().await.map_err(reqwest::Error::without_url)?;
         if status != StatusCode::OK {
             return Err(anyhow!(
                 "TMDB API request failed with status {status}: {}",
@@ -538,9 +545,9 @@ fn format_ymd_from_unix_days(days: i64) -> String {
 
 fn map_movie_genre_to_tv(genre_id: i32) -> i32 {
     match genre_id {
-        28 | 12 => 10759,     // Action / Adventure -> Action & Adventure
-        878 | 14 => 10765,    // Sci-Fi / Fantasy -> Sci-Fi & Fantasy
-        10752 => 10768,       // War -> War & Politics
+        28 | 12 => 10759,  // Action / Adventure -> Action & Adventure
+        878 | 14 => 10765, // Sci-Fi / Fantasy -> Sci-Fi & Fantasy
+        10752 => 10768,    // War -> War & Politics
         other => other,
     }
 }
@@ -564,49 +571,86 @@ fn build_discover_browse_params(
         ("primary_release_date.gte", "primary_release_date.lte")
     };
 
-    let (sort_by, min_votes, runtime_lte, runtime_gte, cap_release_to_today) = match query.sort.as_str() {
-        "name" => (
-            if query.is_tv { "original_name.asc" } else { "original_title.asc" },
-            Some(50),
-            None,
-            None,
-            false,
-        ),
-        "date-new" => (
-            if query.is_tv { "first_air_date.desc" } else { "primary_release_date.desc" },
-            Some(20),
-            None,
-            None,
-            !upcoming,
-        ),
-        "date-old" => (
-            if query.is_tv { "first_air_date.asc" } else { "primary_release_date.asc" },
-            Some(20),
-            None,
-            None,
-            false,
-        ),
-        "rate-high" => ("vote_average.desc", Some(if query.is_tv { 150 } else { 300 }), None, None, false),
-        "rate-low" => ("vote_average.asc", Some(if query.is_tv { 150 } else { 300 }), None, None, false),
-        "len-short" => (
-            "popularity.desc",
-            Some(50),
-            Some(if query.is_tv { 35 } else { 95 }),
-            Some(if query.is_tv { 15 } else { 40 }),
-            false,
-        ),
-        "len-long" => (
-            "popularity.desc",
-            Some(50),
-            None,
-            Some(if query.is_tv { 50 } else { 135 }),
-            false,
-        ),
-        "pop-all" => ("vote_count.desc", None, None, None, false),
-        "pop-week" => ("popularity.desc", Some(50), None, None, false),
-        "pop-year" => ("popularity.desc", Some(if query.is_tv { 250 } else { 500 }), None, None, false),
-        _ => ("popularity.desc", Some(if query.is_tv { 50 } else { 100 }), None, None, false),
-    };
+    let (sort_by, min_votes, runtime_lte, runtime_gte, cap_release_to_today) =
+        match query.sort.as_str() {
+            "name" => (
+                if query.is_tv {
+                    "original_name.asc"
+                } else {
+                    "original_title.asc"
+                },
+                Some(50),
+                None,
+                None,
+                false,
+            ),
+            "date-new" => (
+                if query.is_tv {
+                    "first_air_date.desc"
+                } else {
+                    "primary_release_date.desc"
+                },
+                Some(20),
+                None,
+                None,
+                !upcoming,
+            ),
+            "date-old" => (
+                if query.is_tv {
+                    "first_air_date.asc"
+                } else {
+                    "primary_release_date.asc"
+                },
+                Some(20),
+                None,
+                None,
+                false,
+            ),
+            "rate-high" => (
+                "vote_average.desc",
+                Some(if query.is_tv { 150 } else { 300 }),
+                None,
+                None,
+                false,
+            ),
+            "rate-low" => (
+                "vote_average.asc",
+                Some(if query.is_tv { 150 } else { 300 }),
+                None,
+                None,
+                false,
+            ),
+            "len-short" => (
+                "popularity.desc",
+                Some(50),
+                Some(if query.is_tv { 35 } else { 95 }),
+                Some(if query.is_tv { 15 } else { 40 }),
+                false,
+            ),
+            "len-long" => (
+                "popularity.desc",
+                Some(50),
+                None,
+                Some(if query.is_tv { 50 } else { 135 }),
+                false,
+            ),
+            "pop-all" => ("vote_count.desc", None, None, None, false),
+            "pop-week" => ("popularity.desc", Some(50), None, None, false),
+            "pop-year" => (
+                "popularity.desc",
+                Some(if query.is_tv { 250 } else { 500 }),
+                None,
+                None,
+                false,
+            ),
+            _ => (
+                "popularity.desc",
+                Some(if query.is_tv { 50 } else { 100 }),
+                None,
+                None,
+                false,
+            ),
+        };
 
     params.push(("sort_by", sort_by.to_string()));
 

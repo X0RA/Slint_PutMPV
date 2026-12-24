@@ -227,13 +227,7 @@ pub(crate) fn install(app: &AppWindow, ctx: &UiCtx) {
         &ctx.services.rt,
     );
 
-    search::install(
-        app,
-        &ctx.state,
-        &ctx.models,
-        &ctx.services,
-        request_refresh,
-    );
+    search::install(app, &ctx.state, &ctx.models, &ctx.services, request_refresh);
 
     watchlist::install(app, &ctx.services);
     discover::install(app, &ctx.services, &ctx.state);

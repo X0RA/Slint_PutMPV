@@ -7,7 +7,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use super::discover::tmdb_genre_names;
 use super::media::{download_posters, load_cached_poster};
 use super::Services;
-use crate::metadata::tmdb::{MovieDetails, TMDBAPI, TVSeriesDetails};
+use crate::metadata::tmdb::{MovieDetails, TVSeriesDetails, TMDBAPI};
 use crate::putio::watchlist::{Entry, MediaKind};
 use crate::storage::tmdb_store::{TMDBCache, TMDBStore};
 use crate::sync::watchlist_sync::{WatchlistSyncEvent, WatchlistSyncService};
@@ -32,10 +32,11 @@ fn lookup_cached_meta(cache: &TMDBCache, tmdb_id: i32, is_tv: bool) -> CachedMet
     let Some(sub) = bucket.get(&key) else {
         return CachedMeta::default();
     };
-    let Some(entry) = sub
-        .get("details_en-US")
-        .or_else(|| sub.iter().find(|(k, _)| k.starts_with("details")).map(|(_, v)| v))
-    else {
+    let Some(entry) = sub.get("details_en-US").or_else(|| {
+        sub.iter()
+            .find(|(k, _)| k.starts_with("details"))
+            .map(|(_, v)| v)
+    }) else {
         return CachedMeta::default();
     };
 
@@ -151,16 +152,12 @@ fn apply_entries(app: &AppWindow, entries: Vec<Entry>, handles: Option<&Watchlis
     app.set_watchlist_movie_count(movies);
     app.set_watchlist_tv_count(tv);
 
-    let cache = handles
-        .and_then(|h| h.tmdb_store.get_cache_snapshot().ok())
-        .unwrap_or_default();
-
     let mut missing_details = Vec::new();
     let mut missing_posters = Vec::new();
     let filter = app.get_watchlist_filter();
     let sort = app.get_watchlist_sort();
     let query = app.get_watchlist_query_filter().trim().to_ascii_lowercase();
-    let mut filtered: Vec<WatchlistItem> = entries
+    let visible = entries
         .iter()
         .filter(|e| match filter {
             1 => e.kind == MediaKind::Movie,
@@ -172,8 +169,17 @@ fn apply_entries(app: &AppWindow, entries: Vec<Entry>, handles: Option<&Watchlis
                 || e.title.to_ascii_lowercase().contains(&query)
                 || e.year.to_ascii_lowercase().contains(&query)
         })
-        .map(|e| row_with_cache(e, &cache, &mut missing_details, &mut missing_posters))
-        .collect();
+        .collect::<Vec<_>>();
+    let mut rows = |cache: &TMDBCache| {
+        visible
+            .iter()
+            .map(|e| row_with_cache(e, cache, &mut missing_details, &mut missing_posters))
+            .collect::<Vec<WatchlistItem>>()
+    };
+    let mut filtered = match handles {
+        Some(h) => h.tmdb_store.with_cache(&mut rows),
+        None => rows(&TMDBCache::default()),
+    };
     match sort {
         1 => filtered.sort_by(|a, b| {
             a.title
@@ -281,7 +287,11 @@ pub(super) fn install(app: &AppWindow, services: &Services) {
     let _ = services
         .watchlist_sync
         .ensure_account_for_token(&current_token);
-    apply_entries(app, services.watchlist_sync.visible_entries(), Some(&handles));
+    apply_entries(
+        app,
+        services.watchlist_sync.visible_entries(),
+        Some(&handles),
+    );
     app.set_watchlist_syncing(services.watchlist_sync.is_syncing());
 
     {
@@ -424,7 +434,11 @@ pub(super) fn install(app: &AppWindow, services: &Services) {
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            let kind = if is_tv { MediaKind::Tv } else { MediaKind::Movie };
+            let kind = if is_tv {
+                MediaKind::Tv
+            } else {
+                MediaKind::Movie
+            };
             let already_saved = sync
                 .visible_entries()
                 .iter()
@@ -642,11 +656,13 @@ pub(super) fn install(app: &AppWindow, services: &Services) {
                                             .iter()
                                             .map(|mut r| {
                                                 if r.poster.size().width == 0 {
-                                                    if let Some((_, _, path)) = poster_map
-                                                        .iter()
-                                                        .find(|(id, tv, _)| *id == r.tmdb_id && *tv == r.is_tv)
+                                                    if let Some((_, _, path)) =
+                                                        poster_map.iter().find(|(id, tv, _)| {
+                                                            *id == r.tmdb_id && *tv == r.is_tv
+                                                        })
                                                     {
-                                                        if let Some(img) = load_cached_poster(path) {
+                                                        if let Some(img) = load_cached_poster(path)
+                                                        {
                                                             r.poster = img;
                                                         }
                                                     }

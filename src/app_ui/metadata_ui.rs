@@ -299,6 +299,7 @@ pub(crate) fn metadata_fetch_candidates(state: &MetadataUiState) -> Vec<Metadata
                 .entry(row.parent_id)
                 .or_default()
                 .push(EpisodeRefByFileID {
+                    filename: row.filename.clone(),
                     allow_absolute: fileparser::parse_name(&row.filename, true).season.is_none(),
                     file_id: row.file_id.clone(),
                     season: row.season,
@@ -368,6 +369,7 @@ pub(crate) fn build_unmatched_candidates_from_tree(
             let episodes = unmatched_episodes
                 .iter()
                 .map(|ep| EpisodeRefByFileID {
+                    filename: ep.filename.clone(),
                     allow_absolute: fileparser::parse_name(&ep.filename, true).season.is_none(),
                     file_id: ep.file_id.clone(),
                     season: ep.season,
@@ -428,6 +430,7 @@ pub(crate) async fn match_show_metadata(
         .collect::<BTreeSet<_>>();
     let mut tmdb_resolved = HashMap::<String, i32>::new();
     let mut tmdb_series_id = None;
+    let mut pending = Vec::new();
 
     match tmdb_api.search_tv(title, 1).await {
         Ok(results) => {
@@ -474,11 +477,7 @@ pub(crate) async fn match_show_metadata(
                     }
                 }
                 if !tmdb_resolved.is_empty() {
-                    let matches = episode_match_items(&tmdb_resolved, "tmdb");
-                    match metadata_api.bulk_store_matches_by_file_id(&matches) {
-                        Ok(()) => outcome.matched_episodes += matches.len(),
-                        Err(e) => outcome.errors.push(format!("{title}: {e}")),
-                    }
+                    pending.extend(episode_match_items(&tmdb_resolved, "tmdb"));
                 }
             }
         }
@@ -535,10 +534,7 @@ pub(crate) async fn match_show_metadata(
                             Ok(show) => {
                                 let ids = show.externals.imdb.into_iter().collect::<Vec<_>>();
                                 metadata_api.refresh_imdb_ratings(&ids).await;
-                                match metadata_api.bulk_store_matches_by_file_id(&matches) {
-                                    Ok(()) => outcome.matched_episodes += matches.len(),
-                                    Err(e) => outcome.errors.push(format!("{title}: {e}")),
-                                }
+                                pending.extend(matches);
                             }
                         }
                     }
@@ -565,6 +561,38 @@ pub(crate) async fn match_show_metadata(
         }
     }
 
+    if !pending.is_empty() {
+        let mut cache = tmdb_series_id
+            .map(|id| tmdb_api.series_snapshot(id))
+            .unwrap_or_default();
+        let mut matched = MatchedData::default();
+        for item in &pending {
+            matched.tv.insert(item.file_id.clone(), item.tmdb_id);
+            matched
+                .tv_source
+                .insert(item.file_id.clone(), item.source.clone());
+        }
+        if pending.iter().any(|item| item.source == "tvmaze") {
+            super::media_library::merge_tvmaze(
+                &mut cache,
+                &mut matched,
+                &tvmaze_api.get_cache_snapshot().unwrap_or_default(),
+            );
+        }
+        let names = episodes
+            .iter()
+            .map(|e| (e.file_id.clone(), e.filename.as_str()))
+            .collect();
+        super::media_library::reconcile_order(&cache, &mut matched, &names);
+        for item in &mut pending {
+            item.tmdb_id = matched.tv[&item.file_id].abs();
+            item.source = matched.tv_source[&item.file_id].clone();
+        }
+        match metadata_api.bulk_store_matches_by_file_id(&pending) {
+            Ok(()) => outcome.matched_episodes += pending.len(),
+            Err(e) => outcome.errors.push(format!("{title}: {e}")),
+        }
+    }
     outcome.missed = outcome.matched_episodes == 0;
     outcome
 }

@@ -62,6 +62,7 @@ struct RowArt {
 /// Everything the season tabs need for the currently open show. Switching seasons only reads
 /// file state + IMDb ratings fresh; metadata, tree walk and season decoding are reused.
 struct ShowCache {
+    order: HashMap<i32, i32>,
     series_id: i32,
     series_episode_ids: HashSet<i32>,
     episode_to_file: HashMap<i32, String>,
@@ -384,6 +385,8 @@ pub(crate) fn refresh_tv_show_ui(
         &mut matched,
         &tvmaze_store.get_cache_snapshot().unwrap_or_default(),
     );
+    let order =
+        super::media_library::library_order(&tmdb_cache, &mut matched, &tree.read().unwrap().root);
     let clear = |title: &str| {
         clear_tv_show(
             app,
@@ -655,6 +658,7 @@ pub(crate) fn refresh_tv_show_ui(
     app.set_tv_show_series_details_visible(show_series_details);
 
     let mut cache = ShowCache {
+        order,
         series_id,
         series_episode_ids,
         episode_to_file,
@@ -780,7 +784,11 @@ fn render_season(
             let file_id: slint::SharedString = file_id.as_str().into();
             rows.push((
                 TvEpisodeRow {
-                    ep_num: ep.episode_number,
+                    ep_num: cache
+                        .order
+                        .get(&ep.id)
+                        .copied()
+                        .unwrap_or(ep.episode_number),
                     title: ep.name.as_str().into(),
                     watched: entry.map(|e| e.is_completed()).unwrap_or(false),
                     progress: entry.map(|e| e.progress_ratio()).unwrap_or(0.0),
@@ -821,7 +829,10 @@ fn render_season(
             };
             (ep.file_id.clone(), slint::SharedString::from(label))
         }
-        None => (slint::SharedString::default(), slint::SharedString::from("Play")),
+        None => (
+            slint::SharedString::default(),
+            slint::SharedString::from("Play"),
+        ),
     };
     app.set_tv_show_first_file_id(first_file_id);
     app.set_tv_show_play_label(play_label);

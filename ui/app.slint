@@ -54,14 +54,17 @@ export component AppWindow inherits Window {
     callback watchlist_sort_changed(int);
     callback watchlist_query_filter_changed();
     in-out property <int> discover_tab: 0;
+    in-out property <int> discover_provider: 1;  // 0 = TMDB, 1 = MDBList (default)
     in-out property <string> discover_query: "";
     in-out property <bool> discover_is_tv: false;
     in-out property <int> discover_decade: 2020; // 0 = Any decade, -1 = Upcoming, 1870..=2020 = Decade
     in-out property <int> discover_year: 0;      // 0 = All in decade, or exact year
     in-out property <int> discover_genre_id: 0;  // 0 = Any genre, or TMDB genre id
-    in-out property <string> discover_sort: "pop-month";
+    in-out property <string> discover_sort: "mdb-score";
     in-out property <int> discover_view_mode: 0; // 0 = Grid, 1 = List
     in-out property <int> discover_total_results: 0;
+    in-out property <bool> discover_official_list: false;
+    in-out property <bool> discover_search_active: false;
     in-out property <bool> discover_has_more: false;
     in-out property <bool> discover_loading_more: false;
     in-out property <[DiscoverItem]> discover_whats_new_items;
@@ -69,15 +72,18 @@ export component AppWindow inherits Window {
     in-out property <bool> discover_loading: false;
     in-out property <string> discover_error: "";
     in-out property <bool> discover_has_tmdb_key: true;
+    in-out property <bool> discover_has_mdblist_key: false;
     in-out property <bool> discover_filter_menu_open: false;
     callback discover_refresh(bool);
     callback discover_browse_changed();
+    callback discover_provider_chosen(int);
     callback discover_load_more();
     callback discover_query_changed();
     callback discover_search_submitted();
     callback discover_open_detail(int, bool, string, string, string, string, string);
     callback discover_close_detail();
     callback discover_open_external(string, int, bool, string);
+    callback discover_open_url(string);
     in-out property <string> tv_show_play_label: "Play";
     in-out property <int> tv_show_expanded_episode_idx: -1;
     callback discover_add_watchlist(int, bool, string, string);
@@ -669,11 +675,7 @@ export component AppWindow inherits Window {
         back => { root.view = 4; }
         play(id) => { root.media_play(id); }
         watch_toggle(id) => { root.media_watch_toggle(id); }
-        show_in_files(id) => {
-            root.files_trash_open = false;
-            root.view = 3;
-            root.files_open_item(id, "file");
-        }
+        show_in_files(id) => { root.transfers_go_to_file(id, "0"); }
     }
 
     if (root.view == 5) : transfers := TransfersPage {
@@ -718,6 +720,7 @@ export component AppWindow inherits Window {
         whats_new_items: root.discover_whats_new_items;
         detail: root.discover_detail;
         discover_query <=> root.discover_query;
+        discover_provider <=> root.discover_provider;
         discover_is_tv <=> root.discover_is_tv;
         discover_decade <=> root.discover_decade;
         discover_year <=> root.discover_year;
@@ -725,13 +728,17 @@ export component AppWindow inherits Window {
         discover_sort <=> root.discover_sort;
         discover_view_mode <=> root.discover_view_mode;
         discover_total_results: root.discover_total_results;
+        discover_official_list: root.discover_official_list;
+        discover_search_active: root.discover_search_active;
         discover_has_more: root.discover_has_more;
         discover_loading_more: root.discover_loading_more;
         discover_loading: root.discover_loading;
         discover_error: root.discover_error;
         discover_has_tmdb_key: root.discover_has_tmdb_key;
+        discover_has_mdblist_key: root.discover_has_mdblist_key;
         discover_refresh(force) => { root.discover_refresh(force); }
         discover_browse_changed => { root.discover_browse_changed(); }
+        discover_provider_chosen(provider) => { root.discover_provider_chosen(provider); }
         discover_load_more => { root.discover_load_more(); }
         discover_query_changed => { root.discover_query_changed(); }
         discover_search_submitted => { root.discover_search_submitted(); }
@@ -741,6 +748,9 @@ export component AppWindow inherits Window {
         close_detail => { root.discover_close_detail(); }
         open_external(kind, tmdb_id, is_tv, imdb_id) => {
             root.discover_open_external(kind, tmdb_id, is_tv, imdb_id);
+        }
+        open_url(url) => {
+            root.discover_open_url(url);
         }
         open_tmdb_settings => {
             root.view = 6;
@@ -1015,7 +1025,7 @@ export component AppWindow inherits Window {
         active_view: root.view;
         trash_open: root.files_trash_open;
         trash_count: root.files_trash_count;
-        watchlist_count: root.watchlist_items.length;
+        watchlist_count: root.watchlist_total_count;
         watchlist_enabled: root.watchlist_enabled;
         update_available: root.update_available;
         app_version: root.app_version;

@@ -470,6 +470,7 @@ pub(crate) fn install(
                     .into(),
                 );
                 app.invoke_settings_refresh();
+                app.invoke_discover_refresh(true);
             }
         }
     });
@@ -493,6 +494,7 @@ pub(crate) fn install(
                 }
             }
             app.invoke_settings_refresh();
+            app.invoke_discover_refresh(true);
         }
     });
 
@@ -515,6 +517,7 @@ pub(crate) fn install(
                 }
             }
             app.invoke_settings_refresh();
+            app.invoke_discover_refresh(true);
         }
     });
 
@@ -613,6 +616,7 @@ pub(crate) fn install(
                     app.set_mdblist_status_tone(tone);
                     app.set_mdblist_status(message.into());
                     app.invoke_settings_refresh();
+                    app.invoke_discover_refresh(true);
                 });
             });
         }
@@ -653,6 +657,7 @@ pub(crate) fn install(
                     app.set_mdblist_status_tone(tone);
                     app.set_mdblist_status(message.into());
                     app.invoke_settings_refresh();
+                    app.invoke_discover_refresh(true);
                 });
             });
         }
