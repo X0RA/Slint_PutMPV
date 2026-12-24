@@ -5,7 +5,7 @@ import { MetadataSettingsPanel } from "../components/settings/metadata.slint";
 import { WatchSyncSettingsPanel } from "../components/settings/watch-sync.slint";
 import { UpdateSettingsPanel } from "../components/settings/updates.slint";
 import { Icon } from "../components/icons.slint";
-import { LocalDataRow, MetadataItem } from "../types.slint";
+import { LocalDataRow, MetadataItem, SyncProfileRow } from "../types.slint";
 
 component SettingsHead inherits VerticalLayout {
     in property <string> title;
@@ -181,6 +181,8 @@ export component SettingsPage inherits Rectangle {
     in property <string> app_version;
     in property <bool> watchlist_enabled;
     callback watchlist_enabled_changed(bool);
+    in property <bool> show_discover;
+    callback show_discover_changed(bool);
     in-out property <int> section: 0;
     in property <bool> show_episode_skip_buttons: true;
     callback show_episode_skip_buttons_changed(bool);
@@ -195,25 +197,23 @@ export component SettingsPage inherits Rectangle {
 
     in-out property <string> tmdb_local_key;
     in-out property <string> tmdb_putio_key;
-    in-out property <int> tmdb_source: 0;
+    in-out property <int> tmdb_source: 1;
     in-out property <string> tmdb_status;
     in property <int> tmdb_status_tone: 0;
     in property <bool> tmdb_testing: false;
 
     in-out property <string> mdblist_local_key;
     in-out property <string> mdblist_putio_key;
-    in-out property <int> mdblist_source: 0;
+    in-out property <int> mdblist_source: 1;
     in-out property <string> mdblist_status;
     in property <int> mdblist_status_tone: 0;
     in property <bool> mdblist_testing: false;
 
-    in-out property <[string]> sync_profile_labels;
-    in-out property <int> sync_existing_index: -1;
-    in-out property <bool> sync_dropdown_open: false;
+    in-out property <[SyncProfileRow]> sync_profiles;
     in-out property <string> sync_new_name;
     in-out property <string> sync_status;
-    in-out property <int> sync_played_count: 0;
-    in-out property <int> sync_known_count: 0;
+    in-out property <bool> sync_status_error;
+    in-out property <bool> sync_busy;
     in-out property <string> sync_active_profile;
 
     in property <[LocalDataRow]> local_data_rows;
@@ -254,10 +254,8 @@ export component SettingsPage inherits Rectangle {
     callback mdblist_replace_putio();
     callback mdblist_delete_putio();
     callback mdblist_test_key();
-    callback sync_profile_selected(index: int);
     callback sync_refresh_profiles();
-    callback sync_use_existing();
-    callback sync_use_new();
+    callback sync_use_profile(name: string);
     callback sync_now();
     callback sync_disable();
     callback local_data_clear(index: int);
@@ -304,7 +302,7 @@ export component SettingsPage inherits Rectangle {
             Rectangle { vertical-stretch: 0; height: 10px; }
             SidebarSectionButton { vertical-stretch: 0; label: "Configuration"; subtitle: "Playback & TMDB"; icon_name: "settings"; active: root.section == 0; clicked => { root.section = 0; root.settings_refresh(); } }
             Rectangle { vertical-stretch: 0; height: 2px; }
-            SidebarSectionButton { vertical-stretch: 0; label: "Watch Sync"; subtitle: "Status & shared profiles"; icon_name: "refresh"; active: root.section == 1; clicked => { root.section = 1; root.settings_refresh(); root.sync_refresh_profiles(); } }
+            SidebarSectionButton { vertical-stretch: 0; label: "Watch Sync"; subtitle: "This device or a profile"; icon_name: "refresh"; active: root.section == 1; clicked => { root.section = 1; root.settings_refresh(); root.sync_refresh_profiles(); } }
             Rectangle { vertical-stretch: 0; height: 2px; }
             SidebarSectionButton { vertical-stretch: 0; label: "Metadata"; subtitle: "Match files with TMDB"; icon_name: "metadata"; active: root.section == 3; clicked => { root.section = 3; root.metadata_criteria_changed(); } }
             Rectangle { vertical-stretch: 0; height: 2px; }
@@ -429,11 +427,19 @@ export component SettingsPage inherits Rectangle {
                     wl-card := VerticalLayout {
                         width: parent.width;
                         SettingsRow {
-                            label: "Show Watchlist in Discover";
-                            hint: "Saved to your put.io account. Hiding it keeps your list.";
+                            label: "Show Discover";
+                            ToggleSwitch {
+                                label: "Show Discover";
+                                checked: root.show_discover;
+                                toggled(v) => { root.show_discover_changed(v); }
+                            }
+                        }
+                        SettingsRow {
+                            label: "Show Watchlist";
+                            hint: "Shared through your Watch Sync profile. Without one, it stays on this device.";
                             show_divider: false;
                             watchlist-toggle := ToggleSwitch {
-                                label: "Show Watchlist in Discover";
+                                label: "Show Watchlist";
                                 checked: root.watchlist_enabled;
                                 toggled(v) => { root.watchlist_enabled_changed(v); }
                             }
@@ -629,17 +635,13 @@ export component SettingsPage inherits Rectangle {
             }
 
             if (root.section == 1) : sync-page := WatchSyncSettingsPanel {
-                profile_labels: root.sync_profile_labels;
-                existing_index <=> root.sync_existing_index;
-                dropdown_open <=> root.sync_dropdown_open;
+                profiles: root.sync_profiles;
                 new_name <=> root.sync_new_name;
                 status: root.sync_status;
-                played_count: root.sync_played_count;
-                known_count: root.sync_known_count;
+                status_error: root.sync_status_error;
+                busy: root.sync_busy;
                 active_profile: root.sync_active_profile;
-                profile_selected(index) => { root.sync_profile_selected(index); }
-                use_existing => { root.sync_use_existing(); }
-                use_new => { root.sync_use_new(); }
+                use_profile(name) => { root.sync_use_profile(name); }
                 sync_now => { root.sync_now(); }
                 disable_sync => { root.sync_disable(); }
             }

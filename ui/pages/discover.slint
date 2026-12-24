@@ -453,6 +453,10 @@ export component DiscoverPage inherits FocusScope {
     // Active tab: 0 = What's New, 1 = Watchlist
     in-out property <int> active_tab: 0;
     in property <bool> watchlist_enabled: true;
+    // Off leaves this page as the Watchlist alone.
+    in property <bool> show_discover: true;
+    in property <bool> watchlist_local;
+    in property <bool> discover_tmdb_filled;
 
     // What's New (Discover browser) data
     in property <[DiscoverItem]> whats_new_items;
@@ -599,12 +603,14 @@ export component DiscoverPage inherits FocusScope {
 
     private property <string> results_summary:
         (root.discover_total_results > root.whats_new_items.length && root.discover_query == ""
+                && !(root.discover_official_list && !root.discover_has_more)
             ? "\{root.whats_new_items.length} of \{root.discover_total_results} " + root.media_noun
             : ("\{root.whats_new_items.length} " + (root.whats_new_items.length == 1 ? root.media_noun_one : root.media_noun)))
         + (!root.discover_search_active && root.discover_decade != 0 ? " · " + root.decade_label : "")
         + (!root.discover_search_active && root.discover_genre_id != 0 ? " · " + root.genre_label : "")
         + (root.discover_search_active ? " · filters don't apply to search" : "")
-        + (root.discover_official_list ? " · MDBList official list (catalog limit)" : "");
+        + (root.discover_official_list ? " · MDBList search limit reached" : "")
+        + (root.discover_tmdb_filled ? " · ranked by TMDB (MDBList search limit reached)" : "");
 
     focus-on-click: false;
 
@@ -740,7 +746,7 @@ export component DiscoverPage inherits FocusScope {
             spacing: root.compact ? 8px : 12px;
 
             Text {
-                text: "Discover";
+                text: root.show_discover ? "Discover" : "Watchlist";
                 color: #EDEDF2;
                 font-size: root.compact ? 17px : 18px;
                 font-weight: 700;
@@ -748,13 +754,13 @@ export component DiscoverPage inherits FocusScope {
                 font-family: Theme.ui_font;
             }
 
-            VerticalLayout {
+            if root.show_discover : VerticalLayout {
                 alignment: center;
                 Rectangle { width: 1px; height: 24px; background: #2A2A33; }
             }
 
             // Floating pill section tabs (in compact, only the selected tab keeps its label)
-            HorizontalLayout {
+            if root.show_discover : HorizontalLayout {
                 alignment: start;
                 spacing: root.compact ? 2px : 4px;
 
@@ -880,8 +886,8 @@ export component DiscoverPage inherits FocusScope {
 
                         if (!root.compact) : VerticalLayout {
                             alignment: center;
-                            if root.watchlist_syncing : LoadingSpinner { width: 12px; height: 12px; label: "Syncing"; }
-                            if !root.watchlist_syncing : Rectangle {
+                            if root.watchlist_syncing && !root.watchlist_local : LoadingSpinner { width: 12px; height: 12px; label: "Syncing"; }
+                            if !root.watchlist_syncing && !root.watchlist_local : Rectangle {
                                 width: 7px;
                                 height: 7px;
                                 border-radius: 3.5px;
@@ -890,14 +896,14 @@ export component DiscoverPage inherits FocusScope {
                         }
 
                         if (!root.compact) : Text {
-                            text: root.watchlist_syncing ? "Syncing…" : "Synced";
+                            text: root.watchlist_local ? "On this device" : root.watchlist_syncing ? "Syncing…" : "Synced";
                             color: #9A9AA6;
                             font-size: 12px;
                             vertical-alignment: center;
                             font-family: Theme.ui_font;
                         }
 
-                        Rectangle {
+                        if !root.watchlist_local : Rectangle {
                             width: 36px;
                             height: 36px;
                             border-radius: 8px;
@@ -2353,7 +2359,8 @@ export component DiscoverPage inherits FocusScope {
                     Text {
                         text: root.watchlist_query_filter != ""
                             ? "No watchlist titles match “\{root.watchlist_query_filter}”."
-                            : "Nothing here yet. Add titles from What's New, or with Add title.";
+                            : root.show_discover ? "Nothing here yet. Add titles from What's New, or with Add title."
+                            : "Nothing here yet.";
                         color: #9A9AA6;
                         font-size: 14px;
                         horizontal-alignment: center;

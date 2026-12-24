@@ -745,6 +745,7 @@ fn hero_from_item(item: &MediaItem) -> MediaHeroItem {
         is_tv: item.is_tv,
         initials: item.initials.clone(),
         file_id: item.file_id.clone(),
+        continuing: false,
     }
 }
 
@@ -894,14 +895,13 @@ fn apply_media_filter(app: &AppWindow, models: &MediaModelRefs<'_>, cache: &Medi
     sort_media_items(&mut movies, sort_index);
     sort_media_items(&mut shows, sort_index);
 
-    let hero_source = resume
-        .first()
-        .and_then(|r| {
-            movies
-                .iter()
-                .chain(shows.iter())
-                .find(|item| item.file_id == r.file_id)
-        })
+    let continuing = resume.first().and_then(|r| {
+        movies
+            .iter()
+            .chain(shows.iter())
+            .find(|item| item.file_id == r.file_id)
+    });
+    let hero_source = continuing
         .or_else(|| shows.first())
         .or_else(|| movies.first());
 
@@ -909,6 +909,7 @@ fn apply_media_filter(app: &AppWindow, models: &MediaModelRefs<'_>, cache: &Medi
         let mut hero = hero_from_item(item);
         // Only the hero decodes a full-size backdrop; grid cards never draw one.
         hero.backdrop = detail_backdrop(app, item.file_id.as_str());
+        hero.continuing = continuing.is_some();
         app.set_media_hero(hero);
         models.hero_badges.set_vec(hero_badges_from_item(item));
     } else {

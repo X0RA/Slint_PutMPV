@@ -5,7 +5,7 @@ import { Theme } from "./theme.slint";
 import { ButtonChip } from "./components/primitives.slint";
 import { Sidebar } from "./components/sidebar.slint";
 import { TopNavBar } from "./components/top-nav.slint";
-import { LogoutConfirmOverlay } from "./components/logout-confirm.slint";
+import { ConfirmOverlay } from "./components/confirm.slint";
 import { GlobalSearchOverlay } from "./components/global-search.slint";
 import { Icon } from "./components/icons.slint";
 import { ToastView } from "./components/toast.slint";
@@ -21,7 +21,7 @@ import { TorrentsPage } from "./pages/torrents.slint";
 import { TvShowPage } from "./pages/tvshow.slint";
 import { PlayerPage } from "./pages/player.slint";
 import { PlayerSettingsDefaults } from "./components/player/player-settings-panel.slint";
-import { FileItem, MetadataItem, PathSegment, LocalDataRow, PlayerPlaylistItem, PlayerTrack, TransferItem, MagnetItem, TvSeasonTab, TvEpisodeRow, TvCreatorChip, TvHeroBadge, TvDetailItem, DiscoverItem, DiscoverDetailItem, SearchResultItem } from "./types.slint";
+import { FileItem, MetadataItem, PathSegment, LocalDataRow, PlayerPlaylistItem, PlayerTrack, TransferItem, MagnetItem, TvSeasonTab, TvEpisodeRow, TvCreatorChip, TvHeroBadge, TvDetailItem, DiscoverItem, DiscoverDetailItem, SearchResultItem, SyncProfileRow } from "./types.slint";
 
 export component AppWindow inherits Window {
     title: "PutMPV";
@@ -43,6 +43,13 @@ export component AppWindow inherits Window {
     private property <length> active_sidebar_width: root.top_nav ? 0px : (root.sidebar_collapsed ? 64px : Theme.sidebar_width);
     private property <length> active_nav_height: root.top_nav ? Theme.top_nav_height : 0px;
     private property <bool> logout_confirm_open: false;
+    // Set by Rust, which holds the deletion that is waiting on an answer.
+    in-out property <bool> delete_confirm_open: false;
+    in property <string> delete_confirm_title;
+    in property <string> delete_confirm_subject;
+    in property <string> delete_confirm_message;
+    in property <string> delete_confirm_label;
+    callback delete_confirmed();
 
     function nav_media() {
         root.view = 4;
@@ -50,10 +57,11 @@ export component AppWindow inherits Window {
         root.media_filter_index = 0;
         root.media_refresh();
     }
+    // The Discover nav entry, which opens the Watchlist alone while Discover is hidden.
     function nav_discover() {
-        root.discover_tab = 0;
-        root.view = 9;
-        root.discover_refresh(false);
+        root.discover_tab = root.show_discover ? 0 : 1;
+        root.view = root.show_discover ? 9 : 11;
+        if (root.show_discover) { root.discover_refresh(false); }
         if (root.watchlist_enabled) { root.watchlist_refresh(); }
     }
     function nav_torrents() {
@@ -82,6 +90,10 @@ export component AppWindow inherits Window {
         if (root.settings_section == 3) { root.metadata_criteria_changed(); }
     }
     in-out property <bool> watchlist_enabled: false;
+    // No Watch Sync profile, so the watchlist is not on put.io.
+    in-out property <bool> watchlist_local: true;
+    in-out property <bool> show_discover: false;
+    callback show_discover_changed(bool);
     in-out property <[WatchlistItem]> watchlist_items;
     in-out property <[WatchlistItem]> watchlist_results;
     in-out property <string> watchlist_query;
@@ -110,6 +122,7 @@ export component AppWindow inherits Window {
     in-out property <int> discover_view_mode: 0; // 0 = Grid, 1 = List
     in-out property <int> discover_total_results: 0;
     in-out property <bool> discover_official_list: false;
+    in-out property <bool> discover_tmdb_filled: false;
     in-out property <bool> discover_search_active: false;
     in-out property <bool> discover_has_more: false;
     in-out property <bool> discover_loading_more: false;
@@ -151,6 +164,7 @@ export component AppWindow inherits Window {
         if (root.view < 3 || root.view == 7) {
             root.global_search_open = false;
             root.logout_confirm_open = false;
+            root.delete_confirm_open = false;
         }
         if (root.view < 3) {
             root.global_search_query = "";
@@ -208,27 +222,26 @@ export component AppWindow inherits Window {
     in-out property <int> metadata_movie_count: 0;
     in-out property <string> metadata_status;
     in-out property <bool> metadata_busy: false;
-    in-out property <bool> auto_metadata_fetch_enabled: false;
+    in-out property <bool> auto_metadata_fetch_enabled: true;
     in-out property <int> settings_section: 0;
     in-out property <bool> show_episode_skip_buttons: true;
     in-out property <string> tmdb_local_key;
     in-out property <string> tmdb_putio_key;
-    in-out property <int> tmdb_source: 0;
+    in-out property <int> tmdb_source: 1;
     in-out property <string> tmdb_status;
     in-out property <int> tmdb_status_tone: 0;
     in-out property <bool> tmdb_testing: false;
     in-out property <string> mdblist_local_key;
     in-out property <string> mdblist_putio_key;
-    in-out property <int> mdblist_source: 0;
+    in-out property <int> mdblist_source: 1;
     in-out property <string> mdblist_status;
     in-out property <int> mdblist_status_tone: 0;
     in-out property <bool> mdblist_testing: false;
-    in-out property <[string]> sync_profile_labels;
-    in-out property <int> sync_existing_index: -1;
+    in-out property <[SyncProfileRow]> sync_profiles;
     in-out property <string> sync_new_name;
     in-out property <string> sync_status;
-    in-out property <int> sync_played_count: 0;
-    in-out property <int> sync_known_count: 0;
+    in-out property <bool> sync_status_error;
+    in-out property <bool> sync_busy;
     in-out property <string> sync_active_profile;
     in-out property <image> player_texture;
     in-out property <string> player_title;
@@ -416,10 +429,8 @@ export component AppWindow inherits Window {
     callback mdblist_replace_putio();
     callback mdblist_delete_putio();
     callback mdblist_test_key();
-    callback sync_profile_selected(index: int);
     callback sync_refresh_profiles();
-    callback sync_use_existing();
-    callback sync_use_new();
+    callback sync_use_profile(name: string);
     callback sync_now();
     callback sync_disable();
     in-out property <PlayerSettingsValues> player_settings_values: PlayerSettingsDefaults.values;
@@ -437,6 +448,7 @@ export component AppWindow inherits Window {
     callback player_close();
     callback player_toggle_play();
     callback player_seek(seconds: float);
+    callback player_frame_step(backward: bool);
     callback player_skip_segment();
     callback player_skip_next();
     callback player_set_volume(volume: float);
@@ -532,7 +544,7 @@ export component AppWindow inherits Window {
 
         KeyBinding {
             keys: @keys(Control + K);
-            enabled: root.view >= 3 && root.view != 7 && root.files_input_action == "" && !root.logout_confirm_open;
+            enabled: root.view >= 3 && root.view != 7 && root.files_input_action == "" && !root.logout_confirm_open && !root.delete_confirm_open;
             activated => {
                 if (root.global_search_open) {
                     root.global_search_open = false;
@@ -691,6 +703,7 @@ export component AppWindow inherits Window {
         media_watch_toggle(file_id) => { root.media_watch_toggle(file_id); }
         media_filter_changed => { root.media_filter_changed(); }
         media_sort_changed => { root.media_sort_changed(); }
+        show_discover: root.show_discover;
         open_discover => {
             root.discover_tab = 0;
             root.view = 9;
@@ -760,6 +773,9 @@ export component AppWindow inherits Window {
         height: parent.height - root.active_nav_height;
         active_tab <=> root.discover_tab;
         watchlist_enabled: root.watchlist_enabled;
+        show_discover: root.show_discover;
+        watchlist_local: root.watchlist_local;
+        discover_tmdb_filled: root.discover_tmdb_filled;
         whats_new_items: root.discover_whats_new_items;
         detail: root.discover_detail;
         discover_query <=> root.discover_query;
@@ -955,6 +971,7 @@ export component AppWindow inherits Window {
         close => { root.player_close(); }
         toggle_play => { root.player_toggle_play(); }
         seek(seconds) => { root.player_seek(seconds); }
+        frame_step(backward) => { root.player_frame_step(backward); }
         set_volume(volume) => { root.player_set_volume(volume); }
         toggle_mute => { root.player_toggle_mute(); }
         select_subtitle(track_id) => { root.player_select_subtitle(track_id); }
@@ -984,6 +1001,8 @@ export component AppWindow inherits Window {
         app_version: root.app_version;
         watchlist_enabled: root.watchlist_enabled;
         watchlist_enabled_changed(enabled) => { root.watchlist_enabled_changed(enabled); }
+        show_discover: root.show_discover;
+        show_discover_changed(enabled) => { root.show_discover_changed(enabled); }
         section <=> root.settings_section;
         show_episode_skip_buttons: root.show_episode_skip_buttons;
         show_episode_skip_buttons_changed(enabled) => { root.show_episode_skip_buttons_changed(enabled); }
@@ -1001,12 +1020,11 @@ export component AppWindow inherits Window {
         mdblist_status <=> root.mdblist_status;
         mdblist_status_tone: root.mdblist_status_tone;
         mdblist_testing: root.mdblist_testing;
-        sync_profile_labels <=> root.sync_profile_labels;
-        sync_existing_index <=> root.sync_existing_index;
+        sync_profiles <=> root.sync_profiles;
         sync_new_name <=> root.sync_new_name;
         sync_status <=> root.sync_status;
-        sync_played_count <=> root.sync_played_count;
-        sync_known_count <=> root.sync_known_count;
+        sync_status_error <=> root.sync_status_error;
+        sync_busy <=> root.sync_busy;
         sync_active_profile <=> root.sync_active_profile;
         local_data_rows: root.local_data_rows;
         confirm_open <=> root.confirm_open;
@@ -1044,10 +1062,8 @@ export component AppWindow inherits Window {
         mdblist_replace_putio => { root.mdblist_replace_putio(); }
         mdblist_delete_putio => { root.mdblist_delete_putio(); }
         mdblist_test_key => { root.mdblist_test_key(); }
-        sync_profile_selected(index) => { root.sync_profile_selected(index); }
         sync_refresh_profiles => { root.sync_refresh_profiles(); }
-        sync_use_existing => { root.sync_use_existing(); }
-        sync_use_new => { root.sync_use_new(); }
+        sync_use_profile(name) => { root.sync_use_profile(name); }
         sync_now => { root.sync_now(); }
         sync_disable => { root.sync_disable(); }
         local_data_clear(index) => { root.local_data_clear(index); }
@@ -1077,6 +1093,7 @@ export component AppWindow inherits Window {
         trash_count: root.files_trash_count;
         watchlist_count: root.watchlist_total_count;
         watchlist_enabled: root.watchlist_enabled;
+        show_discover: root.show_discover;
         update_available: root.update_available;
         app_version: root.app_version;
         storage_label: root.account_storage_label;
@@ -1110,6 +1127,8 @@ export component AppWindow inherits Window {
         trash_open: root.files_trash_open;
         trash_count: root.files_trash_count;
         update_available: root.update_available;
+        watchlist_enabled: root.watchlist_enabled;
+        show_discover: root.show_discover;
         storage_label: root.account_storage_label;
         storage_used_fraction: root.account_storage_used_fraction;
         storage_trash_fraction: root.account_storage_trash_fraction;
@@ -1178,9 +1197,31 @@ export component AppWindow inherits Window {
         }
     }
 
-    if (root.logout_confirm_open && root.view >= 3 && root.view != 7) : logout-modal := LogoutConfirmOverlay {
+    if (root.delete_confirm_open && root.view >= 3 && root.view != 7) : delete-modal := ConfirmOverlay {
         width: parent.width;
         height: parent.height;
+        title: root.delete_confirm_title;
+        subject: root.delete_confirm_subject;
+        message: root.delete_confirm_message;
+        confirm_label: root.delete_confirm_label;
+        confirm_icon: "trash";
+        confirm => {
+            root.delete_confirm_open = false;
+            app-scope.focus();
+            root.delete_confirmed();
+        }
+        dismiss => {
+            root.delete_confirm_open = false;
+            app-scope.focus();
+        }
+    }
+
+    if (root.logout_confirm_open && root.view >= 3 && root.view != 7) : logout-modal := ConfirmOverlay {
+        width: parent.width;
+        height: parent.height;
+        title: "Are you sure you want to log out?";
+        confirm_label: "Log out";
+        confirm_icon: "logout";
         confirm => {
             root.logout_confirm_open = false;
             app-scope.focus();

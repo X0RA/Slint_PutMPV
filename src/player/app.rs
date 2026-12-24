@@ -1158,6 +1158,18 @@ fn register_callbacks(
         }
     });
 
+    let weak = app.as_weak();
+    let engine_for_step = engine.clone();
+    app.on_player_frame_step(move |backward| {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        match engine_for_step.frame_step(backward) {
+            Ok(()) => app.set_player_paused(true),
+            Err(e) => warn!("could not step embedded mpv by a frame: {e}"),
+        }
+    });
+
     let seeker = SeekCoalescer::new(engine.clone(), playback_state.clone());
     app.on_player_seek(move |seconds| seeker.seek(seconds.into()));
 

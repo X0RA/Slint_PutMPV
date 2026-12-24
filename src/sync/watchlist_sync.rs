@@ -89,7 +89,7 @@ impl WatchlistSyncService {
         config: Arc<ConfigStore>,
         rt: Arc<Runtime>,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let service = Arc::new(Self {
             store,
             client,
             config,
@@ -102,7 +102,33 @@ impl WatchlistSyncService {
             debounce: Arc::new(Mutex::new(None)),
             worker: Arc::new(Mutex::new(WorkerState::default())),
             listener: Arc::new(RwLock::new(None)),
-        })
+        });
+        service.follow_profile_or_warn();
+        service
+    }
+
+    /// Without a Watch Sync profile the list stays on this device.
+    pub fn is_local(&self) -> bool {
+        self.config.file_state_sync_profile().0.is_empty()
+    }
+
+    /// Points the store at the current Watch Sync profile's list.
+    fn follow_profile(&self) -> anyhow::Result<()> {
+        let profile = self.config.file_state_sync_profile().0;
+        let mut store = self.store.write().unwrap();
+        if store.profile() != profile {
+            *store = store.for_profile(&profile)?;
+            // Drop results still in flight for the previous list.
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            self.revision.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    fn follow_profile_or_warn(&self) {
+        if let Err(e) = self.follow_profile() {
+            warn!("could not open the profile's watchlist: {e}");
+        }
     }
 
     pub fn set_listener<F>(&self, listener: F)
@@ -123,6 +149,7 @@ impl WatchlistSyncService {
     }
 
     pub fn visible_entries(&self) -> Vec<Entry> {
+        self.follow_profile_or_warn();
         self.store.read().unwrap().visible()
     }
 
@@ -131,12 +158,13 @@ impl WatchlistSyncService {
     }
 
     pub fn has_unsynced_changes(&self) -> bool {
-        self.store.read().unwrap().is_dirty()
+        !self.is_local() && self.store.read().unwrap().is_dirty()
     }
 
     /// Ensure the local store belongs to `token`, wiping if another account's
     /// cache was persisted.
     pub fn ensure_account_for_token(&self, token: &str) -> anyhow::Result<bool> {
+        self.follow_profile()?;
         let mut store = self.store.write().unwrap();
         let reset = store.ensure_account(token)?;
         if reset {
@@ -150,6 +178,7 @@ impl WatchlistSyncService {
     /// Optimistically apply a local add/remove immediately to disk and schedule
     /// a debounced background sync to put.io.
     pub fn apply_optimistic(&self, entry: Entry) -> anyhow::Result<Vec<Entry>> {
+        self.follow_profile()?;
         let token = self.config.oauth_token();
         let visible = {
             let mut store = self.store.write().unwrap();
@@ -182,7 +211,7 @@ impl WatchlistSyncService {
             handle.abort();
         }
         let token = self.config.oauth_token();
-        if token.is_empty() {
+        if token.is_empty() || self.is_local() {
             return;
         }
         let mut worker = self.worker.lock().unwrap();
@@ -225,10 +254,11 @@ impl WatchlistSyncService {
         let mut last_started_gen: Option<u64> = None;
 
         loop {
+            self.follow_profile_or_warn();
             let prep = {
                 let mut store = self.store.write().unwrap();
                 let token = self.config.oauth_token();
-                if token.is_empty() {
+                if token.is_empty() || store.profile().is_empty() {
                     Err(None)
                 } else {
                     match store.ensure_account(&token) {
@@ -241,6 +271,7 @@ impl WatchlistSyncService {
                             let folder = *self.folder_id.lock().unwrap();
                             Ok((
                                 token,
+                                store.profile().to_string(),
                                 store.all_entries(),
                                 store.is_dirty(),
                                 self.revision.load(Ordering::SeqCst),
@@ -253,23 +284,30 @@ impl WatchlistSyncService {
                 }
             };
 
-            let (token, snapshot_entries, push_local, snapshot_rev, snapshot_gen, cached_folder) =
-                match prep {
-                    Ok(snapshot) => snapshot,
-                    Err(None) => {
-                        self.syncing.store(false, Ordering::SeqCst);
-                        return;
-                    }
-                    Err(Some((gen, e))) => {
-                        warn!("could not verify watchlist account cache: {e}");
-                        self.syncing.store(false, Ordering::SeqCst);
-                        self.emit(WatchlistSyncEvent::SyncError {
-                            generation: gen,
-                            message: format!("Could not verify local watchlist cache: {e}"),
-                        });
-                        return;
-                    }
-                };
+            let (
+                token,
+                profile,
+                snapshot_entries,
+                push_local,
+                snapshot_rev,
+                snapshot_gen,
+                cached_folder,
+            ) = match prep {
+                Ok(snapshot) => snapshot,
+                Err(None) => {
+                    self.syncing.store(false, Ordering::SeqCst);
+                    return;
+                }
+                Err(Some((gen, e))) => {
+                    warn!("could not verify watchlist account cache: {e}");
+                    self.syncing.store(false, Ordering::SeqCst);
+                    self.emit(WatchlistSyncEvent::SyncError {
+                        generation: gen,
+                        message: format!("Could not verify local watchlist cache: {e}"),
+                    });
+                    return;
+                }
+            };
 
             self.syncing.store(true, Ordering::SeqCst);
             if last_started_gen != Some(snapshot_gen) {
@@ -287,6 +325,7 @@ impl WatchlistSyncService {
             let result = watchlist::sync_with_local(
                 &self.client,
                 &token,
+                &profile,
                 &snapshot_entries,
                 push_local,
                 cached_folder,
@@ -392,7 +431,18 @@ impl WatchlistSyncService {
         }
     }
 
+    /// Forgets the current list on this device.
     pub fn clear_local(&self) -> anyhow::Result<()> {
+        self.follow_profile()?;
+        self.wipe(WatchlistStore::clear)
+    }
+
+    /// Forgets every profile's list on this device, as sign-out does.
+    pub fn clear_all(&self) -> anyhow::Result<()> {
+        self.wipe(WatchlistStore::clear_all)
+    }
+
+    fn wipe(&self, clear: fn(&mut WatchlistStore) -> anyhow::Result<()>) -> anyhow::Result<()> {
         if let Some(handle) = self.debounce.lock().unwrap().take() {
             handle.abort();
         }
@@ -401,7 +451,7 @@ impl WatchlistSyncService {
             worker.rerun = false;
         }
         let mut store = self.store.write().unwrap();
-        let res = store.clear();
+        let res = clear(&mut store);
         if res.is_ok() {
             *self.folder_id.lock().unwrap() = None;
             self.generation.fetch_add(1, Ordering::SeqCst);

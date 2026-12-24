@@ -4,16 +4,16 @@
 //! Rotten Tomatoes, Metacritic, Letterboxd, TMDb, Trakt, MAL, etc.), and powers
 //! the Discover Details modal with live metadata, streaming providers, and links.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::metadata::mdblist::{MDBListAPI, MdbListBrowseEntry, MdbListRating};
+use crate::metadata::mdblist::{MDBListAPI, MdbListBrowseEntry, MdbListBrowsePage, MdbListRating};
 use crate::metadata::tmdb::{
-    DiscoverBrowseQuery, DiscoverChartEntry, MovieDetails, TVSeasonDetails, TVSeriesDetails,
-    TMDBAPI,
+    DiscoverBrowsePage, DiscoverBrowseQuery, DiscoverChartEntry, MovieDetails, TVSeasonDetails,
+    TVSeriesDetails, TMDBAPI,
 };
 use crate::putio::types::{DirectoryNode, UnifiedDirectoryTree};
 use crate::putio::watchlist::MediaKind;
@@ -40,6 +40,118 @@ fn default_provider(has_mdblist: bool, has_tmdb: bool) -> i32 {
     } else {
         PROVIDER_MDBLIST
     }
+}
+
+/// Adds MDBList's ratings to titles that TMDB listed.
+fn add_mdblist_ratings(entries: &mut [CachedEntry], info: Vec<MdbListBrowseEntry>) {
+    let mut by_id: HashMap<(i32, bool), MdbListBrowseEntry> = info
+        .into_iter()
+        .map(|e| ((e.tmdb_id, e.is_tv), e))
+        .collect();
+    for entry in entries {
+        if let Some(full) = by_id.remove(&(entry.tmdb_id, entry.is_tv)) {
+            entry.imdb_id = full.imdb_id;
+            entry.certification = full.certification;
+            entry.score = full.score;
+            entry.ratings = full.ratings;
+        }
+    }
+}
+
+struct PageOutcome {
+    entries: Vec<CachedEntry>,
+    page: i32,
+    total_pages: i32,
+    mdblist_cursor: Option<String>,
+    official_list: bool,
+    /// Listed by TMDB while MDBList is selected, because of its catalog limit.
+    tmdb_filled: bool,
+    has_more: bool,
+    total_results: i32,
+}
+
+impl From<MdbListBrowsePage> for PageOutcome {
+    fn from(p: MdbListBrowsePage) -> Self {
+        Self {
+            entries: p.entries.into_iter().map(CachedEntry::from).collect(),
+            page: 0,
+            total_pages: 0,
+            has_more: p.has_more && p.next_cursor.is_some(),
+            mdblist_cursor: p.next_cursor,
+            official_list: p.official_list,
+            tmdb_filled: false,
+            total_results: p.total_results,
+        }
+    }
+}
+
+impl From<DiscoverBrowsePage> for PageOutcome {
+    fn from(p: DiscoverBrowsePage) -> Self {
+        Self {
+            entries: p.results.into_iter().map(CachedEntry::from).collect(),
+            page: p.page,
+            total_pages: p.total_pages,
+            mdblist_cursor: None,
+            official_list: false,
+            tmdb_filled: false,
+            has_more: p.page > 0 && p.page < p.total_pages,
+            total_results: p.total_results,
+        }
+    }
+}
+
+/// TMDB's closest ranking to an MDBList browse, rated by MDBList.
+async fn tmdb_fill(
+    handles: &DiscoverHandles,
+    query: &DiscoverBrowseQuery,
+) -> anyhow::Result<PageOutcome> {
+    let tmdb_query = DiscoverBrowseQuery {
+        sort: sort_for_provider(&query.sort, PROVIDER_TMDB).to_string(),
+        ..query.clone()
+    };
+    let mut page: PageOutcome = handles.tmdb_api.discover_browse(&tmdb_query).await?.into();
+    page.tmdb_filled = true;
+    let ids: Vec<i32> = page.entries.iter().map(|e| e.tmdb_id).collect();
+    match handles.mdblist_api.batch_tmdb_info(&ids, query.is_tv).await {
+        Ok(info) => add_mdblist_ratings(&mut page.entries, info),
+        Err(e) => tracing::warn!("MDBList ratings for TMDB results: {e}"),
+    }
+    Ok(page)
+}
+
+async fn mdblist_page(
+    handles: &DiscoverHandles,
+    query: &DiscoverBrowseQuery,
+    cursor: Option<&str>,
+    official_list: bool,
+    next_page: i32,
+    can_fill: bool,
+) -> anyhow::Result<PageOutcome> {
+    let mut result = handles
+        .mdblist_api
+        .discover_browse(query, cursor, official_list)
+        .await;
+    // A cursor belongs to one result set, so only a first page can change source.
+    if cursor.is_none()
+        && !official_list
+        && result.as_ref().is_err_and(MDBListAPI::is_catalog_limit)
+    {
+        if can_fill {
+            match tmdb_fill(handles, query).await {
+                Ok(page) => return Ok(page),
+                Err(e) => tracing::warn!("TMDB fill for the MDBList catalog limit: {e}"),
+            }
+        }
+        result = handles.mdblist_api.discover_browse(query, None, true).await;
+    }
+    let mut page: PageOutcome = result?.into();
+    page.page = next_page;
+    page.total_pages = if page.has_more {
+        next_page + 1
+    } else {
+        next_page
+    };
+    Ok(page)
 }
 
 /// Swaps a sort the provider does not offer for its nearest equivalent.
@@ -178,6 +290,7 @@ struct CachedDiscover {
     total_pages: i32,
     mdblist_cursor: Option<String>,
     official_list: bool,
+    tmdb_filled: bool,
     has_more: bool,
     total_results: i32,
     remote_search_active: bool,
@@ -666,6 +779,7 @@ fn apply_discover_models(
     app.set_discover_whats_new_items(ModelRc::new(VecModel::from(items)));
     app.set_discover_total_results(cached.total_results);
     app.set_discover_official_list(cached.official_list);
+    app.set_discover_tmdb_filled(cached.tmdb_filled);
     app.set_discover_has_more(cached.has_more && local_filter.is_empty());
 
     // Keep open detail modal's watchlist and library badges synced too.
@@ -753,10 +867,11 @@ fn run_browse_fetch(
         app.set_discover_total_results(0);
         app.set_discover_has_more(false);
         app.set_discover_official_list(false);
+        app.set_discover_tmdb_filled(false);
         return;
     }
 
-    let (next_page, next_cursor, official_list, loaded_query) = if append {
+    let (next_page, next_cursor, official_list, tmdb_filled, loaded_query) = if append {
         let guard = cached.lock().unwrap();
         if guard.provider != provider
             || !guard.has_more
@@ -768,7 +883,7 @@ fn run_browse_fetch(
         let Some((_, loaded)) = guard.loaded_key.clone() else {
             return;
         };
-        if provider == PROVIDER_MDBLIST {
+        if provider == PROVIDER_MDBLIST && !guard.tmdb_filled {
             if guard.mdblist_cursor.is_none() {
                 return;
             }
@@ -776,16 +891,17 @@ fn run_browse_fetch(
                 guard.page + 1,
                 guard.mdblist_cursor.clone(),
                 guard.official_list,
+                false,
                 Some(loaded),
             )
         } else {
             if guard.page <= 0 || guard.page >= guard.total_pages {
                 return;
             }
-            (guard.page + 1, None, false, Some(loaded))
+            (guard.page + 1, None, false, guard.tmdb_filled, Some(loaded))
         }
     } else {
-        (1, None, false, None)
+        (1, None, false, false, None)
     };
 
     let query = match loaded_query {
@@ -830,44 +946,24 @@ fn run_browse_fetch(
     let rt = handles.rt.clone();
     let remote_search = !query.search.is_empty();
     rt.spawn(async move {
-        struct PageOutcome {
-            entries: Vec<CachedEntry>,
-            page: i32,
-            total_pages: i32,
-            mdblist_cursor: Option<String>,
-            official_list: bool,
-            has_more: bool,
-            total_results: i32,
-        }
-
-        let res: anyhow::Result<PageOutcome> = if provider == PROVIDER_MDBLIST {
-            handles
-                .mdblist_api
-                .discover_browse(&query, next_cursor.as_deref(), official_list)
-                .await
-                .map(|p| PageOutcome {
-                    entries: p.entries.into_iter().map(CachedEntry::from).collect(),
-                    page: next_page,
-                    total_pages: if p.has_more { next_page + 1 } else { next_page },
-                    has_more: p.has_more && p.next_cursor.is_some(),
-                    mdblist_cursor: p.next_cursor,
-                    official_list: p.official_list,
-                    total_results: p.total_results,
-                })
+        let res: anyhow::Result<PageOutcome> = if tmdb_filled {
+            tmdb_fill(&handles, &query).await
+        } else if provider == PROVIDER_MDBLIST {
+            mdblist_page(
+                &handles,
+                &query,
+                next_cursor.as_deref(),
+                official_list,
+                next_page,
+                has_tmdb,
+            )
+            .await
         } else {
             handles
                 .tmdb_api
                 .discover_browse(&query)
                 .await
-                .map(|p| PageOutcome {
-                    entries: p.results.into_iter().map(CachedEntry::from).collect(),
-                    page: p.page,
-                    total_pages: p.total_pages,
-                    mdblist_cursor: None,
-                    official_list: false,
-                    has_more: p.page > 0 && p.page < p.total_pages,
-                    total_results: p.total_results,
-                })
+                .map(PageOutcome::from)
         };
 
         let _ = weak.upgrade_in_event_loop(move |app| {
@@ -897,6 +993,7 @@ fn run_browse_fetch(
                         guard.total_pages = page_res.total_pages;
                         guard.mdblist_cursor = page_res.mdblist_cursor;
                         guard.official_list = page_res.official_list;
+                        guard.tmdb_filled = page_res.tmdb_filled;
                         guard.has_more = page_res.has_more;
                         guard.total_results = page_res.total_results;
                         guard.remote_search_active = remote_search;
@@ -927,6 +1024,7 @@ fn run_browse_fetch(
                         app.set_discover_total_results(0);
                         app.set_discover_has_more(false);
                         app.set_discover_official_list(false);
+                        app.set_discover_tmdb_filled(false);
                     }
                     app.set_discover_error(
                         format!("Could not load {provider_name} titles: {err}").into(),
@@ -1666,6 +1764,14 @@ pub(super) fn install(app: &AppWindow, services: &Services, state: &UiState) {
         let generation = generation.clone();
         let handles = handles.clone();
         move |force| {
+            if !handles.config.show_discover() {
+                // Drop results a settings change made stale; reload when shown again.
+                if force {
+                    generation.fetch_add(1, Ordering::SeqCst);
+                    *cached.lock().unwrap() = CachedDiscover::default();
+                }
+                return;
+            }
             if let Some(app) = weak.upgrade() {
                 let remote_search =
                     app.get_discover_search_active() && !app.get_discover_query().trim().is_empty();

@@ -246,3 +246,10 @@ export struct SearchResultItem {
     has_poster: bool,
     target_id: string,
 }
+
+export struct SyncProfileRow {
+    name: string,
+    // -1 when the profile could not be listed.
+    watched: int,
+    active: bool,
+}

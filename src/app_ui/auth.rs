@@ -390,11 +390,7 @@ impl AuthenticatedSessionRefresh {
 }
 
 fn clear_session(files: &FilesStore, watch: &WatchSyncService, watchlist: &WatchlistSyncService) {
-    for result in [
-        files.clear(),
-        watch.clear_account(),
-        watchlist.clear_local(),
-    ] {
+    for result in [files.clear(), watch.clear_account(), watchlist.clear_all()] {
         if let Err(err) = result {
             warn!("clearing signed-in session: {err}");
         }

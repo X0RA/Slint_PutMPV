@@ -44,10 +44,14 @@ pub struct ConfigFile {
     pub files_sort: i32,
     #[serde(default = "default_files_sort_descending")]
     pub files_sort_descending: bool,
-    #[serde(default)]
-    pub auto_metadata_fetch: bool,
+    /// Saved under a new key so the old default of "off", already written to existing
+    /// configs, does not carry over.
+    #[serde(default = "default_auto_fetch_metadata")]
+    pub auto_fetch_metadata: bool,
     #[serde(default)]
     pub watchlist_enabled: bool,
+    #[serde(default)]
+    pub show_discover: bool,
     #[serde(default = "default_show_episode_skip_buttons")]
     pub show_episode_skip_buttons: bool,
     /// Navigation as a bar across the top instead of the left sidebar.
@@ -67,8 +71,17 @@ fn default_show_episode_skip_buttons() -> bool {
     true
 }
 
+fn default_auto_fetch_metadata() -> bool {
+    true
+}
+
 fn default_top_nav() -> bool {
     true
+}
+
+/// The put.io shared key is used unless "Local key" was chosen.
+fn key_source(saved: &str) -> String {
+    if saved == "local" { "local" } else { "putio" }.to_string()
 }
 
 impl Default for ConfigFile {
@@ -90,8 +103,9 @@ impl Default for ConfigFile {
             files_mode: 0,
             files_sort: 0,
             files_sort_descending: true,
-            auto_metadata_fetch: false,
+            auto_fetch_metadata: true,
             watchlist_enabled: false,
+            show_discover: false,
             show_episode_skip_buttons: true,
             top_nav: true,
         }
@@ -247,12 +261,7 @@ impl ConfigStore {
     }
 
     pub fn tmdb_source(&self) -> String {
-        let source = self.inner.lock().unwrap().tmdb_api_key_source.clone();
-        if source == "putio" {
-            source
-        } else {
-            "local".to_string()
-        }
+        key_source(&self.inner.lock().unwrap().tmdb_api_key_source)
     }
 
     pub fn set_tmdb_source(&self, source: &str) -> Result<()> {
@@ -283,12 +292,7 @@ impl ConfigStore {
     }
 
     pub fn mdblist_source(&self) -> String {
-        let source = self.inner.lock().unwrap().mdblist_api_key_source.clone();
-        if source == "putio" {
-            source
-        } else {
-            "local".to_string()
-        }
+        key_source(&self.inner.lock().unwrap().mdblist_api_key_source)
     }
 
     pub fn set_mdblist_source(&self, source: &str) -> Result<()> {
@@ -358,12 +362,12 @@ impl ConfigStore {
     }
 
     pub fn auto_metadata_fetch(&self) -> bool {
-        self.inner.lock().unwrap().auto_metadata_fetch
+        self.inner.lock().unwrap().auto_fetch_metadata
     }
 
     pub fn set_auto_metadata_fetch(&self, enabled: bool) -> Result<()> {
         self.update(|guard| {
-            guard.auto_metadata_fetch = enabled;
+            guard.auto_fetch_metadata = enabled;
         })
     }
 
@@ -384,6 +388,14 @@ impl ConfigStore {
         write_config(&self.path, &updated)?;
         *guard = updated;
         Ok(())
+    }
+
+    pub fn show_discover(&self) -> bool {
+        self.inner.lock().unwrap().show_discover
+    }
+
+    pub fn set_show_discover(&self, enabled: bool) -> Result<()> {
+        self.update(|guard| guard.show_discover = enabled)
     }
 
     pub fn show_episode_skip_buttons(&self) -> bool {
@@ -418,12 +430,36 @@ mod navigation_tests {
     use super::*;
 
     #[test]
+    fn discover_and_watchlist_are_off_until_turned_on() {
+        let upgraded: ConfigFile = serde_json::from_str("{}").unwrap();
+        for cfg in [upgraded, ConfigFile::default()] {
+            assert!(!cfg.show_discover);
+            assert!(!cfg.watchlist_enabled);
+        }
+    }
+
+    #[test]
     fn top_bar_unless_the_sidebar_was_chosen() {
         let upgraded: ConfigFile = serde_json::from_str("{}").unwrap();
         assert!(upgraded.top_nav);
         assert!(ConfigFile::default().top_nav);
         let chosen: ConfigFile = serde_json::from_str(r#"{"top_nav":false}"#).unwrap();
         assert!(!chosen.top_nav);
+    }
+}
+
+#[cfg(test)]
+mod metadata_default_tests {
+    use super::*;
+
+    #[test]
+    fn auto_fetch_is_on_unless_switched_off() {
+        let upgraded: ConfigFile =
+            serde_json::from_str(r#"{"auto_metadata_fetch":false}"#).unwrap();
+        assert!(upgraded.auto_fetch_metadata);
+        assert!(ConfigFile::default().auto_fetch_metadata);
+        let chosen: ConfigFile = serde_json::from_str(r#"{"auto_fetch_metadata":false}"#).unwrap();
+        assert!(!chosen.auto_fetch_metadata);
     }
 }
 
@@ -537,7 +573,8 @@ mod player_settings_tests {
         let path = dir.path().join("config.json");
         let store = ConfigStore::for_test(path.clone());
 
-        assert_eq!(store.mdblist_source(), "local");
+        assert_eq!(store.tmdb_source(), "putio");
+        assert_eq!(store.mdblist_source(), "putio");
         store.set_mdblist_local_key("local-key").unwrap();
         store.set_mdblist_putio_key("shared-key").unwrap();
         store.set_mdblist_source("putio").unwrap();

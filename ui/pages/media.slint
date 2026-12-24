@@ -39,6 +39,7 @@ export struct MediaHeroItem {
     is_tv: bool,
     initials: string,
     file_id: string,
+    continuing: bool,
 }
 
 export struct MediaHeroBadge {
@@ -324,49 +325,53 @@ component HeroSpotlight inherits Rectangle {
     in property <MediaHeroItem> item;
     in property <[MediaHeroBadge]> badges;
     in property <bool> compact: false;
+    in property <bool> show_discover;
 
     callback play();
     callback open();
     callback open_discover();
 
-    height: compact ? 370px : 412px;
+    private property <length> inset: compact ? 24px : 36px;
+    private property <length> poster-h: self.height - 56px;
+    private property <length> poster-w: self.poster-h * 2 / 3;
+    // The art keeps to the right of a wide banner, so much less of it is cropped away.
+    private property <length> art-x: compact ? 0px : self.width * 0.34;
+    private property <length> art-w: self.width - self.art-x;
+
+    height: compact ? 340px : 360px;
     clip: true;
     background: Theme.bg;
 
     if item.backdrop.width > 0 : Image {
-        width: parent.width;
+        x: root.art-x;
+        width: root.art-w;
         height: parent.height;
         source: root.item.backdrop;
         image-fit: cover;
-        opacity: 0.42;
+        opacity: 0.8;
     }
 
     if item.backdrop.width == 0 && item.poster.width > 0 : Image {
-        x: parent.width * 0.52;
-        width: parent.width * 0.48;
+        x: root.art-x;
+        width: root.art-w;
         height: parent.height;
         source: root.item.poster;
         image-fit: cover;
         opacity: 0.25;
     }
 
-    // Subtle atmospheric violet/warm glow matching mockup hero-stage
+    // Fade the art into the page behind the text.
     Rectangle {
-        width: parent.width;
+        x: root.art-x;
+        width: max(root.art-w * 0.55, min(1080px, root.width) - root.art-x);
         height: parent.height;
-        background: @radial-gradient(circle, #6d4ec444 0%, #1b153038 44%, #0b0b0f00 76%);
+        background: @linear-gradient(90deg, #0b0b0fff 0%, #0b0b0fd4 48%, #0b0b0f00 100%);
     }
 
     Rectangle {
         width: parent.width;
         height: parent.height;
-        background: @linear-gradient(90deg, #0b0b0ff5 0%, #0b0b0fd8 36%, #0b0b0f68 72%, #0b0b0fa8 100%);
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        background: @linear-gradient(180deg, #0b0b0f18 0%, #0b0b0f00 58%, Theme.bg 100%);
+        background: @linear-gradient(180deg, #0b0b0f00 0%, #0b0b0f00 55%, #0b0b0fff 100%);
     }
 
     Rectangle {
@@ -376,67 +381,78 @@ component HeroSpotlight inherits Rectangle {
         background: Theme.border;
     }
 
-    HorizontalLayout {
-        width: parent.width;
-        height: parent.height;
-        padding-left: compact ? 24px : 36px;
-        padding-right: compact ? 24px : 36px;
-        padding-top: 24px;
-        padding-bottom: 28px;
-        spacing: 32px;
+    if !root.compact : Rectangle {
+        x: root.inset;
+        y: (parent.height - self.height) / 2;
+        width: root.poster-w;
+        height: root.poster-h;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: hp-t.has-hover ? Theme.accent_border : #ffffff22;
+        clip: true;
 
-        // Left copy + actions column
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 12px;
-            alignment: end;
+        PosterArt {
+            width: parent.width;
+            height: parent.height;
+            initials: root.item.initials;
+            art: root.item.poster;
+            glyph-size: 46px;
+        }
 
-            // Eyebrow pill
-            HorizontalLayout {
-                alignment: start;
+        if root.item.progress > 0.0 && root.item.progress < 0.9 : Rectangle {
+            x: 0px;
+            y: parent.height - 4px;
+            width: parent.width;
+            height: 4px;
+            background: #ffffff2a;
 
-                Rectangle {
-                    height: 24px;
-                    width: eyebrow-row.preferred-width;
-                    border-radius: 12px;
-                    border-width: 1px;
-                    border-color: #ffffff1c;
-                    background: #ffffff0c;
-
-                    eyebrow-row := HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 11px;
-                        spacing: 6px;
-                        height: parent.height;
-
-                        VerticalLayout {
-                            alignment: center;
-                            Icon { name: "sparkles"; icon_size: 12px; tint: Theme.accent_hi; }
-                        }
-
-                        Text {
-                            text: root.item.is_tv ? "CONTINUE WATCHING · TV SERIES" : "FEATURED IN YOUR LIBRARY";
-                            color: Theme.accent_hi;
-                            font-size: 10.5px;
-                            font-weight: 700;
-                            letter-spacing: 1px;
-                            vertical-alignment: center;
-                            font-family: Theme.ui_font;
-                        }
-                    }
-                }
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.item.progress;
+                height: parent.height;
+                background: Theme.accent;
             }
+        }
 
-            // Title
-            Text {
+        hp-t := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open(); }
+        }
+    }
+
+    VerticalLayout {
+        x: root.compact ? root.inset : root.inset + root.poster-w + 32px;
+        width: min(620px, root.width - self.x - root.inset);
+        height: parent.height;
+        spacing: 12px;
+        alignment: center;
+
+        if root.item.continuing : Text {
+            text: "CONTINUE WATCHING";
+            color: Theme.accent_hi;
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: 1px;
+            font-family: Theme.ui_font;
+        }
+
+        // Title
+        Rectangle {
+            height: min(title-t.preferred-height, root.compact ? 86px : 112px);
+
+            title-t := Text {
+                width: parent.width;
+                height: parent.height;
                 text: root.item.title == "" ? "Media Library" : root.item.title;
                 color: Theme.text;
-                font-size: compact ? 32px : 46px;
+                font-size: root.compact ? 32px : 42px;
                 font-weight: 800;
                 letter-spacing: -1px;
                 wrap: word-wrap;
+                overflow: elide;
                 font-family: Theme.ui_font;
             }
+        }
 
             // Ratings + years + stats
             HorizontalLayout {
@@ -467,14 +483,20 @@ component HeroSpotlight inherits Rectangle {
                 }
             }
 
-            // Overview
-            if root.item.overview != "" : Text {
-                max-width: 630px;
-                text: root.item.overview;
-                color: #ceceda;
-                font-size: compact ? 13px : 14px;
-                wrap: word-wrap;
-                font-family: Theme.ui_font;
+            // Overview, three lines at most so the buttons always fit
+            if root.item.overview != "" : Rectangle {
+                height: min(overview-t.preferred-height, 56px);
+
+                overview-t := Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.item.overview;
+                    color: #ceceda;
+                    font-size: root.compact ? 13px : 14px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    font-family: Theme.ui_font;
+                }
             }
 
             // Frosted genre pills
@@ -561,7 +583,7 @@ component HeroSpotlight inherits Rectangle {
                 }
 
                 // Subtle What's new shortcut
-                disc-btn := Rectangle {
+                if root.show_discover : Rectangle {
                     width: disc-row.preferred-width;
                     height: 42px;
                     border-radius: 10px;
@@ -594,50 +616,6 @@ component HeroSpotlight inherits Rectangle {
                     }
                 }
             }
-        }
-
-        // Right layered poster card (hidden on narrow viewports)
-        if !root.compact : VerticalLayout {
-            vertical-stretch: 1;
-            alignment: end;
-
-            hero-poster := Rectangle {
-                width: 174px;
-                height: 256px;
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: hp-t.has-hover ? Theme.accent_border : #ffffff22;
-                clip: true;
-
-                PosterArt {
-                    width: parent.width;
-                    height: parent.height;
-                    initials: root.item.initials;
-                    art: root.item.poster;
-                    glyph-size: 46px;
-                }
-
-                if root.item.progress > 0.0 && root.item.progress < 0.9 : Rectangle {
-                    x: 0px;
-                    y: parent.height - 4px;
-                    width: parent.width;
-                    height: 4px;
-                    background: #ffffff2a;
-
-                    Rectangle {
-                        x: 0px;
-                        width: parent.width * root.item.progress;
-                        height: parent.height;
-                        background: Theme.accent;
-                    }
-                }
-
-                hp-t := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open(); }
-                }
-            }
-        }
     }
 }
 
@@ -1079,6 +1057,7 @@ export component MediaPage inherits Rectangle {
     callback see_all(int);
     callback collection_back();
     callback open_discover();
+    in property <bool> show_discover;
     callback open_metadata_settings();
     background: Theme.bg;
 
@@ -1134,6 +1113,7 @@ export component MediaPage inherits Rectangle {
                 item: root.hero;
                 badges: root.hero_badges;
                 compact: root.compact;
+                show_discover: root.show_discover;
                 open => { root.media_item_clicked(root.hero.file_id); }
                 play => { root.media_play(root.hero.file_id); }
                 open_discover => { root.open_discover(); }

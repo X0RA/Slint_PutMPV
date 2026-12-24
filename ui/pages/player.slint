@@ -57,6 +57,7 @@ export component PlayerPage inherits FocusScope {
     callback close();
     callback toggle_play();
     callback seek(seconds: float);
+    callback frame_step(backward: bool);
     callback set_volume(volume: float);
     callback toggle_mute();
     callback search_subtitles();
@@ -106,6 +107,11 @@ export component PlayerPage inherits FocusScope {
         } else if (event.text == Key.DownArrow) {
             root.reveal_controls();
             root.set_volume(max(0, root.volume - 5));
+            return accept;
+        } else if (!event.modifiers.control && !event.modifiers.meta
+            && (event.text == "," || event.text == "<" || event.text == "." || event.text == ">")) {
+            // The controls stay hidden so the whole frame can be seen.
+            root.frame_step(event.text == "," || event.text == "<");
             return accept;
         }
         reject

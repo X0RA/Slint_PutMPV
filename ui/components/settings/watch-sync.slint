@@ -1,98 +1,80 @@
 import { Theme } from "../../theme.slint";
-import { ButtonChip, TextFieldBox, Dropdown } from "../primitives.slint";
+import { ButtonChip, TextFieldBox } from "../primitives.slint";
+import { LoadingSpinner } from "../loading-spinner.slint";
+import { SyncProfileRow } from "../../types.slint";
 
-component SettingsHead inherits VerticalLayout {
+// One of the two places watched progress can be kept.
+component PlaceOption inherits Rectangle {
     in property <string> title;
-    in property <string> description;
-    spacing: 6px;
-    Text { text: root.title; color: Theme.text; font-size: 22px; font-weight: 600; font-family: Theme.ui_font; }
-    Text { text: root.description; color: Theme.text_dim; font-size: 13px; font-family: Theme.ui_font; wrap: word-wrap; }
-}
+    in property <string> detail;
+    in property <bool> selected;
+    callback clicked();
 
-component CardHeader inherits Rectangle {
-    in property <string> title;
-    in property <string> description;
-    height: layout.preferred-height;
-    background: transparent;
-    layout := VerticalLayout {
-        padding-left: 22px;
-        padding-right: 22px;
-        padding-top: 18px;
-        padding-bottom: 14px;
-        spacing: 4px;
-        Text { text: root.title; color: Theme.text; font-size: 14px; font-weight: 600; font-family: Theme.ui_font; }
-        if (root.description != "") : Text { text: root.description; color: Theme.text_dim; font-size: 12px; font-family: Theme.ui_font; wrap: word-wrap; }
-    }
-    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border; }
-}
+    height: 76px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 12px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : (touch.has-hover ? Theme.border_hi : Theme.border);
+    background: root.selected ? Theme.accent_soft : (touch.has-hover ? Theme.surface_hi : Theme.panel);
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-action-default => { root.clicked(); }
 
-component SettingsRow inherits Rectangle {
-    in property <string> label;
-    in property <string> hint;
-    in property <bool> show_divider: true;
-    height: layout.preferred-height;
-    background: transparent;
-    layout := HorizontalLayout {
-        padding-left: 22px;
-        padding-right: 22px;
-        padding-top: 16px;
-        padding-bottom: 16px;
-        spacing: 24px;
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 14px;
+
         VerticalLayout {
-            spacing: 3px;
-            horizontal-stretch: 1;
-            alignment: start;
-            Text { text: root.label; color: Theme.text; font-size: 12.5px; font-weight: 500; font-family: Theme.ui_font; }
-            if (root.hint != "") : Text { text: root.hint; color: Theme.text_mute; font-size: 11.5px; font-family: Theme.ui_font; wrap: word-wrap; }
-        }
-        HorizontalLayout {
-            horizontal-stretch: 0;
-            alignment: end;
-            VerticalLayout {
-                vertical-stretch: 1;
-                alignment: center;
-                @children
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: 2px;
+                border-color: root.selected ? Theme.accent : Theme.text_mute;
+                if root.selected : Rectangle {
+                    x: 5px;
+                    y: 5px;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.accent;
+                }
             }
         }
-    }
-    if (root.show_divider) : Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border; }
-}
 
-component InfoBanner inherits Rectangle {
-    in property <string> title;
-    in property <string> body;
-    height: body-layout.preferred-height;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: #fbbf2433;
-    background: #fbbf2410;
-    body-layout := VerticalLayout {
-        width: parent.width;
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 14px;
-        padding-bottom: 16px;
-        spacing: 6px;
-        Text { text: root.title; color: Theme.warning; font-size: 11.5px; font-weight: 600; font-family: Theme.ui_font; }
-        Text { text: root.body; color: Theme.warning; font-size: 11.5px; font-family: Theme.ui_font; wrap: word-wrap; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Text { text: root.title; color: Theme.text; font-size: 14px; font-weight: 600; font-family: Theme.ui_font; overflow: elide; }
+            Text { text: root.detail; color: Theme.text_dim; font-size: 12px; font-family: Theme.ui_font; overflow: elide; }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
 export component WatchSyncSettingsPanel inherits VerticalLayout {
-    in property <[string]> profile_labels;
-    in-out property <int> existing_index: -1;
-    in-out property <bool> dropdown_open: false;
+    in property <[SyncProfileRow]> profiles;
     in-out property <string> new_name;
     in property <string> status;
-    in property <int> played_count: 0;
-    in property <int> known_count: 0;
+    in property <bool> status_error;
+    in property <bool> busy;
     in property <string> active_profile;
 
-    callback profile_selected(index: int);
-    callback use_existing();
-    callback use_new();
+    callback use_profile(name: string);
     callback sync_now();
     callback disable_sync();
+
+    // "put.io profile" picked, before a profile has been chosen.
+    private property <bool> choosing;
+    private property <bool> shared: root.active_profile != "" || root.choosing;
 
     spacing: 16px;
     padding-top: 32px;
@@ -100,155 +82,160 @@ export component WatchSyncSettingsPanel inherits VerticalLayout {
     padding-left: 44px;
     padding-right: 44px;
 
-    SettingsHead { title: "Watch Status Sync"; description: "Sync watched file state through a shared PutMPV folder on put.io."; }
-    Rectangle { height: 8px; }
+    VerticalLayout {
+        spacing: 6px;
+        padding-bottom: 8px;
+        Text { text: "Watch Sync"; color: Theme.text; font-size: 22px; font-weight: 600; font-family: Theme.ui_font; }
+        Text { text: "Where your watched progress and watchlist are kept."; color: Theme.text_dim; font-size: 13px; font-family: Theme.ui_font; wrap: word-wrap; }
+    }
 
-    Rectangle {
-        height: played-card.preferred-height;
-        border-radius: 12px;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.panel;
-        clip: true;
-        played-card := VerticalLayout {
-            spacing: 0px;
-            Rectangle {
-                height: header-row.preferred-height;
-                background: transparent;
-                header-row := HorizontalLayout {
-                    padding-left: 22px;
-                    padding-right: 22px;
-                    padding-top: 18px;
-                    padding-bottom: 18px;
-                    spacing: 20px;
+    HorizontalLayout {
+        spacing: 12px;
+        PlaceOption {
+            title: "This device only";
+            detail: "Nothing is sent to put.io";
+            selected: !root.shared;
+            clicked => {
+                root.choosing = false;
+                if (root.active_profile != "") { root.disable_sync(); }
+            }
+        }
+        PlaceOption {
+            title: "put.io profile";
+            detail: root.active_profile != "" ? "Using " + root.active_profile : "Shared by devices on the same profile";
+            selected: root.shared;
+            clicked => { root.choosing = true; }
+        }
+    }
 
-                    if (root.active_profile != "") : VerticalLayout {
-                        spacing: 4px;
-                        alignment: center;
-                        Text { text: "Syncing via"; color: Theme.text_mute; font-size: 11px; font-family: Theme.ui_font; }
-                        Rectangle {
-                            width: profile-label.preferred-width + 16px;
-                            height: 24px;
-                            border-radius: 6px;
-                            background: Theme.accent_soft;
-                            border-width: 1px;
-                            border-color: Theme.accent_border;
-                            profile-label := Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: root.active_profile;
-                                color: Theme.accent_text;
-                                font-size: 12px;
-                                font-weight: 600;
-                                font-family: Theme.ui_font;
-                                vertical-alignment: center;
-                                horizontal-alignment: center;
-                            }
-                        }
-                    }
+    if root.shared : VerticalLayout {
+        spacing: 10px;
 
-                    if (root.active_profile == "") : Text {
-                        text: "Watch progress";
-                        color: Theme.text;
-                        font-size: 14px;
-                        font-weight: 600;
-                        font-family: Theme.ui_font;
-                        vertical-alignment: center;
-                    }
+        Text {
+            text: root.active_profile != "" ? "Profile" : "Pick or create a profile to start syncing";
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            font-family: Theme.ui_font;
+        }
 
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 2px;
-                        Text { text: root.played_count; color: Theme.accent_hi; font-size: 20px; font-weight: 600; font-family: Theme.mono_font; }
-                        Text { text: "watched"; color: Theme.text_mute; font-size: 11px; font-family: Theme.ui_font; }
-                    }
+        Rectangle {
+            height: list.preferred-height;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.panel;
+            clip: true;
 
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 2px;
-                        Text { text: root.known_count; color: Theme.text; font-size: 20px; font-weight: 600; font-family: Theme.mono_font; }
-                        Text { text: "tracked"; color: Theme.text_mute; font-size: 11px; font-family: Theme.ui_font; }
-                    }
+            list := VerticalLayout {
+                for profile in root.profiles : Rectangle {
+                    height: 56px;
+                    background: profile.active ? Theme.accent_soft : transparent;
 
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 6px;
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 14px;
+                        spacing: 12px;
 
-                        if (root.known_count > 0) : Rectangle {
-                            height: 6px;
-                            border-radius: 3px;
-                            background: Theme.surface_higher;
-                            clip: true;
-
-                            Rectangle {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width * max(0.0, min(1.0, root.played_count / max(1, root.known_count)));
-                                height: parent.height;
-                                border-radius: 3px;
-                                background: Theme.accent;
-                            }
-                        }
-
-                        if (root.known_count > 0) : Text {
-                            text: Math.round(root.played_count * 100 / root.known_count) + "% watched";
-                            color: Theme.text_mute;
-                            font-size: 11.5px;
+                        Text {
+                            text: profile.name;
+                            color: Theme.text;
+                            font-size: 13px;
+                            font-weight: 600;
                             font-family: Theme.ui_font;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: profile.watched < 0 ? "" : profile.watched + " watched";
+                            color: Theme.text_mute;
+                            font-size: 12px;
+                            font-family: Theme.ui_font;
+                            vertical-alignment: center;
+                        }
+                        if profile.active : Text {
+                            text: "✓ In use";
+                            color: Theme.accent_text;
+                            font-size: 12px;
+                            font-weight: 600;
+                            font-family: Theme.ui_font;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            if profile.active : ButtonChip {
+                                label: "Sync now";
+                                icon_name: "refresh";
+                                enabled: !root.busy;
+                                clicked => { root.sync_now(); }
+                            }
+                            if !profile.active : ButtonChip {
+                                label: "Use";
+                                enabled: !root.busy;
+                                clicked => { root.use_profile(profile.name); }
+                            }
                         }
                     }
 
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+                }
+
+                HorizontalLayout {
+                    padding: 14px;
+                    padding-left: 18px;
+                    spacing: 8px;
+
+                    TextFieldBox {
+                        horizontal-stretch: 1;
+                        placeholder: "New profile name";
+                        text <=> root.new_name;
+                        accepted => {
+                            if (!root.busy && root.new_name != "") { root.use_profile(root.new_name); }
+                        }
+                    }
                     VerticalLayout {
                         alignment: center;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            ButtonChip { height: 32px; label: "Sync now"; icon_name: "refresh"; clicked => { root.sync_now(); } }
-                            ButtonChip { height: 32px; label: "Disable"; icon_name: "close"; danger: true; clicked => { root.disable_sync(); } }
+                        ButtonChip {
+                            height: 36px;
+                            label: "Create";
+                            icon_name: "plus";
+                            primary: true;
+                            enabled: !root.busy && root.new_name != "";
+                            clicked => { root.use_profile(root.new_name); }
                         }
                     }
                 }
             }
         }
-    }
-    Rectangle {
-        height: profile-card.preferred-height;
-        border-radius: 12px;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.panel;
-        clip: false;
-        profile-card := VerticalLayout {
-            spacing: 0px;
-            CardHeader { title: "Profiles"; description: "Pick or create a shared profile. Selecting a profile merges local and remote file state."; }
-            SettingsRow {
-                label: "Existing shared profiles";
-                hint: root.profile_labels.length == 0 ? "No profiles discovered on put.io." : "Profiles discovered on put.io.";
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    Dropdown { width: 240px; items: root.profile_labels; selected_index <=> root.existing_index; open <=> root.dropdown_open; placeholder: "Select profile"; selected(index) => { root.profile_selected(index); } }
-                    VerticalLayout {
-                        alignment: center;
-                        ButtonChip { height: 34px; width: new-btn.width; label: "Use existing"; primary: true; center_content: true; enabled: root.existing_index >= 0; clicked => { root.use_existing(); } }
-                    }
-                }
-            }
-            SettingsRow {
-                label: "Create or use by name";
-                hint: "A new profile is created on put.io if the name does not exist.";
-                show_divider: false;
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    TextFieldBox { width: 240px; placeholder: "Profile name"; text <=> root.new_name; }
-                    VerticalLayout {
-                        alignment: center;
-                        new-btn := ButtonChip { height: 34px; label: "Use / create profile"; primary: true; center_content: true; clicked => { root.use_new(); } }
-                    }
-                }
-            }
+
+        Text {
+            text: "Progress on this device is added to the profile you pick.";
+            color: Theme.text_mute;
+            font-size: 11.5px;
+            font-family: Theme.ui_font;
+            wrap: word-wrap;
         }
     }
-    if (root.status != "") : InfoBanner { title: "Sync"; body: root.status; }
+
+    if root.status != "" : HorizontalLayout {
+        spacing: 8px;
+        if root.busy : VerticalLayout {
+            alignment: center;
+            LoadingSpinner { width: 12px; height: 12px; label: "Working"; }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.status;
+            color: root.status_error ? Theme.danger : Theme.text_dim;
+            font-size: 12px;
+            font-family: Theme.ui_font;
+            wrap: word-wrap;
+        }
+    }
 }

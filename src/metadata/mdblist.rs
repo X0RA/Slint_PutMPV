@@ -225,36 +225,23 @@ impl MDBListAPI {
             return self.search_media(search, query.is_tv, query.year).await;
         }
 
-        let key = self.effective_api_key()?;
-        let request = |official| {
-            let key = key.clone();
-            async move {
-                let (path, mut params) = browse_request(query, cursor, official);
-                params.push(("apikey", key));
-                let body = self.get_text(&path, &params).await?;
-                let val: Value = serde_json::from_str(&body)
-                    .map_err(|e| anyhow!("Unexpected MDBList catalog response: {e}"))?;
-                check_error_field(&val)?;
-                Ok::<_, anyhow::Error>(MdbListBrowsePage {
-                    official_list: official,
-                    ..parse_catalog_page(&val, query.is_tv)
-                })
-            }
-        };
-        match request(official_list).await {
-            // A cursor belongs to one result set. Never mix lists into a partial catalog.
-            Err(err)
-                if !official_list
-                    && cursor.is_none()
-                    && err
-                        .to_string()
-                        .to_ascii_lowercase()
-                        .contains("catalog query limit") =>
-            {
-                request(true).await
-            }
-            result => result,
-        }
+        let (path, mut params) = browse_request(query, cursor, official_list);
+        params.push(("apikey", self.effective_api_key()?));
+        let body = self.get_text(&path, &params).await?;
+        let val: Value = serde_json::from_str(&body)
+            .map_err(|e| anyhow!("Unexpected MDBList catalog response: {e}"))?;
+        check_error_field(&val)?;
+        Ok(MdbListBrowsePage {
+            official_list,
+            ..parse_catalog_page(&val, query.is_tv)
+        })
+    }
+
+    /// The plan's allowance of distinct catalog filter and sort combinations is used up.
+    pub fn is_catalog_limit(err: &anyhow::Error) -> bool {
+        err.to_string()
+            .to_ascii_lowercase()
+            .contains("catalog query limit")
     }
 
     pub async fn batch_tmdb_info(
@@ -734,7 +721,7 @@ fn build_rating_entry(
                     val.round() as i32
                 }
             }
-            "letterboxd" => (val * 20.0).round() as i32,
+            "letterboxd" => (val * if val > 5.0 { 10.0 } else { 20.0 }).round() as i32,
             "rogerebert" => (val * 25.0).round() as i32,
             "metacriticuser" => {
                 if val <= 10.0 {
@@ -838,7 +825,13 @@ fn build_rating_entry(
             )
         }
         "letterboxd" | "letterrating" => {
-            let five = if val > 5.0 { val / 20.0 } else { val };
+            // MDBList sends this out of 10, and out of 100 as the score.
+            let five = match raw_score {
+                Some(score) => score / 20.0,
+                None if val > 10.0 => val / 20.0,
+                None if val > 5.0 => val / 2.0,
+                None => val,
+            };
             (
                 "letterboxd",
                 "Letterboxd".to_string(),
@@ -1441,7 +1434,12 @@ mod tests {
             sort: "mdb-score".into(),
             ..Default::default()
         };
-        let first = mdb.discover_browse(&query, None, false).await?;
+        let first = match mdb.discover_browse(&query, None, false).await {
+            Err(e) if MDBListAPI::is_catalog_limit(&e) => {
+                mdb.discover_browse(&query, None, true).await?
+            }
+            other => other?,
+        };
         assert!(!first.entries.is_empty());
         println!(
             "MDBList (official={}): {:?}",
@@ -1482,6 +1480,24 @@ mod tests {
     }
 
     #[test]
+    fn letterboxd_is_shown_out_of_five() {
+        for (value, score) in [
+            (9.2, Some(92.0)),
+            (4.6, Some(92.0)),
+            (9.2, None),
+            (4.6, None),
+        ] {
+            let r =
+                build_rating_entry("letterboxd", Some(value), score, 0, "", None, false).unwrap();
+            assert_eq!(
+                (r.value.as_str(), r.score_100),
+                ("4.6", 92),
+                "{value} {score:?}"
+            );
+        }
+    }
+
+    #[test]
     fn resolves_local_and_putio_keys_with_fallback() {
         let (_dir, cfg) = temp_config();
         let api = MDBListAPI::new(cfg.clone());
@@ -1493,14 +1509,16 @@ mod tests {
         assert_eq!(api.effective_api_key().unwrap(), "shared-123");
         assert_eq!(api.active_key_source_label(), Some("Put.io shared key"));
 
+        // Until a source is chosen, the shared key wins over a local one.
         cfg.set_mdblist_local_key("local-456").unwrap();
+        assert_eq!(api.effective_api_key().unwrap(), "shared-123");
+        assert_eq!(api.active_key_source_label(), Some("Put.io shared key"));
+
+        cfg.set_mdblist_source("local").unwrap();
         assert_eq!(api.effective_api_key().unwrap(), "local-456");
         assert_eq!(api.active_key_source_label(), Some("Local key"));
 
         cfg.set_mdblist_source("putio").unwrap();
-        assert_eq!(api.effective_api_key().unwrap(), "shared-123");
-        assert_eq!(api.active_key_source_label(), Some("Put.io shared key"));
-
         cfg.set_mdblist_putio_key("").unwrap();
         assert_eq!(api.effective_api_key().unwrap(), "local-456");
         assert_eq!(api.active_key_source_label(), Some("Local key"));

@@ -1,5 +1,6 @@
 //! File browser: tree helpers, `FileItem` mapping, and file-related Slint callbacks.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -494,6 +495,31 @@ pub(crate) fn location_text(stack: &[(u64, String)]) -> String {
         .join(" / ")
 }
 
+/// What the in-app dialog asks before something is deleted.
+struct DeleteQuestion {
+    title: &'static str,
+    subject: String,
+    message: &'static str,
+    label: &'static str,
+}
+
+/// The deletion waiting for that dialog's answer.
+type PendingDelete = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+
+fn ask_before_deleting(
+    app: &AppWindow,
+    pending: &PendingDelete,
+    question: DeleteQuestion,
+    delete: impl FnOnce() + 'static,
+) {
+    *pending.borrow_mut() = Some(Box::new(delete));
+    app.set_delete_confirm_title(question.title.into());
+    app.set_delete_confirm_subject(question.subject.into());
+    app.set_delete_confirm_message(question.message.into());
+    app.set_delete_confirm_label(question.label.into());
+    app.set_delete_confirm_open(true);
+}
+
 fn file_display_entry(file: &PutIoFile) -> DisplayEntry {
     DisplayEntry {
         file: file.clone(),
@@ -883,8 +909,20 @@ pub(crate) fn install(
         }
     });
 
+    let pending_delete = PendingDelete::default();
+    app.on_delete_confirmed({
+        let pending = pending_delete.clone();
+        move || {
+            let delete = pending.borrow_mut().take();
+            if let Some(delete) = delete {
+                delete();
+            }
+        }
+    });
+
     app.on_files_trash_action({
         let weak = app.as_weak();
+        let pending_delete = pending_delete.clone();
         let trash_items = trash_items.clone();
         let client = client.clone();
         let config = config.clone();
@@ -894,9 +932,9 @@ pub(crate) fn install(
         let rt = rt.clone();
         move |action, id| {
             let Ok(id) = id.parse::<u64>() else { return };
-            if weak.upgrade().is_none() {
+            let Some(app) = weak.upgrade() else {
                 return;
-            }
+            };
             let Some(file) = find_trash_file(&trash_items.read().unwrap(), id) else {
                 return;
             };
@@ -983,21 +1021,17 @@ pub(crate) fn install(
                     });
                 }
                 "delete" => {
-                    let confirmed = rfd::AsyncMessageDialog::new()
-                        .set_title("Delete permanently")
-                        .set_description(format!(
-                            "Permanently delete \"{file_name}\"? This cannot be undone."
-                        ))
-                        .set_level(rfd::MessageLevel::Warning)
-                        .set_buttons(rfd::MessageButtons::OkCancel)
-                        .show();
+                    let question = DeleteQuestion {
+                        title: "Delete permanently?",
+                        subject: file_name.clone(),
+                        message: "This cannot be undone.",
+                        label: "Delete",
+                    };
                     let weak = weak.clone();
                     let client = client.clone();
                     let trash_items = trash_items.clone();
-                    rt.spawn(async move {
-                        if !matches!(confirmed.await, rfd::MessageDialogResult::Ok) {
-                            return;
-                        }
+                    let rt = rt.clone();
+                    let delete = async move {
                         match putio::folders::delete_trash_files(&client, &token, &[file_id]).await
                         {
                             Ok(()) => {
@@ -1034,6 +1068,9 @@ pub(crate) fn install(
                                 });
                             }
                         }
+                    };
+                    ask_before_deleting(&app, &pending_delete, question, move || {
+                        rt.spawn(delete);
                     });
                 }
                 _ => {}
@@ -1137,11 +1174,15 @@ pub(crate) fn install(
 
     app.on_files_trash_empty({
         let weak = app.as_weak();
+        let pending_delete = pending_delete.clone();
         let trash_items = trash_items.clone();
         let client = client.clone();
         let config = config.clone();
         let rt = rt.clone();
         move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
             let ids = trash_items
                 .read()
                 .unwrap()
@@ -1155,19 +1196,17 @@ pub(crate) fn install(
             if token.is_empty() {
                 return;
             }
-            let confirmed = rfd::AsyncMessageDialog::new()
-                .set_title("Empty trash")
-                .set_description("Permanently delete all items in trash? This cannot be undone.")
-                .set_level(rfd::MessageLevel::Warning)
-                .set_buttons(rfd::MessageButtons::OkCancel)
-                .show();
+            let question = DeleteQuestion {
+                title: "Empty trash?",
+                subject: String::new(),
+                message: "Everything in it is deleted permanently. This cannot be undone.",
+                label: "Empty trash",
+            };
             let weak = weak.clone();
             let client = client.clone();
             let trash_items = trash_items.clone();
-            rt.spawn(async move {
-                if !matches!(confirmed.await, rfd::MessageDialogResult::Ok) {
-                    return;
-                }
+            let rt = rt.clone();
+            let delete = async move {
                 match putio::folders::delete_trash_files(&client, &token, &ids).await {
                     Ok(()) => {
                         // Only drop what was actually deleted; the list may have grown
@@ -1206,6 +1245,9 @@ pub(crate) fn install(
                         });
                     }
                 }
+            };
+            ask_before_deleting(&app, &pending_delete, question, move || {
+                rt.spawn(delete);
             });
         }
     });
@@ -1321,6 +1363,7 @@ pub(crate) fn install(
     let embedded_player = embedded_player.clone();
     app.on_files_menu_action({
         let weak = app.as_weak();
+        let pending_delete = pending_delete.clone();
         let tree = tree.clone();
         let current_folder = current_folder.clone();
         let path_stack = path_stack.clone();
@@ -1407,23 +1450,23 @@ pub(crate) fn install(
                     let file_id = entry.file.id;
                     let file_name = entry.file.name.clone();
 
-                    let confirmed = rfd::AsyncMessageDialog::new()
-                        .set_title("Delete")
-                        .set_description(format!(
-                            "Are you sure you want to delete \"{file_name}\"?"
-                        ))
-                        .set_level(rfd::MessageLevel::Warning)
-                        .set_buttons(rfd::MessageButtons::OkCancel)
-                        .show();
+                    let question = DeleteQuestion {
+                        title: if entry.file.file_type == "FOLDER" {
+                            "Delete folder?"
+                        } else {
+                            "Delete file?"
+                        },
+                        subject: file_name,
+                        message: "",
+                        label: "Delete",
+                    };
 
                     let weak = weak.clone();
                     let client = client.clone();
                     let config = config.clone();
                     let tree = tree.clone();
-                    rt.spawn(async move {
-                        if !matches!(confirmed.await, rfd::MessageDialogResult::Ok) {
-                            return;
-                        }
+                    let rt = rt.clone();
+                    let delete = async move {
                         let token = config.oauth_token();
                         if token.is_empty() {
                             return;
@@ -1447,6 +1490,9 @@ pub(crate) fn install(
                             }
                             Err(e) => warn!("delete failed: {e}"),
                         }
+                    };
+                    ask_before_deleting(&app, &pending_delete, question, move || {
+                        rt.spawn(delete);
                     });
                 }
                 "download" => {

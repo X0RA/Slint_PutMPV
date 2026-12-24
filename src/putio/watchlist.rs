@@ -1,4 +1,4 @@
-//! Account-wide watchlist. Tombstones prevent another device resurrecting removals.
+//! Watchlists on put.io, one per Watch Sync profile. Tombstones prevent another device resurrecting removals.
 use super::{
     client::ApiError,
     files::list_folder,
@@ -6,6 +6,7 @@ use super::{
         delete_files, delete_trash_files, download_file_limited, find_or_create_folder,
         rename_file, upload_file,
     },
+    types::PutIoFile,
     PutioClient,
 };
 use anyhow::{ensure, Result};
@@ -64,12 +65,40 @@ pub fn is_unauthorized(err: &anyhow::Error) -> bool {
     })
 }
 
+/// Whether `rest` is how a copy of a file name can end: nothing, or put.io's or a sync tool's suffix.
+fn is_copy_suffix(rest: &str) -> bool {
+    rest.is_empty() || rest.starts_with(['-', '.']) || rest.starts_with(" (")
+}
+
+/// The account-wide list written before lists belonged to profiles.
+fn is_shared_watchlist(name: &str) -> bool {
+    name.strip_suffix(".json")
+        .and_then(|s| s.strip_prefix("watchlist"))
+        .is_some_and(is_copy_suffix)
+}
+
+/// The profile a `{slug}_watchlist.json` file belongs to. Slugs never contain `_`.
+fn watchlist_profile(name: &str) -> Option<&str> {
+    let (profile, rest) = name.strip_suffix(".json")?.split_once("_watchlist")?;
+    (!profile.is_empty() && !profile.contains('_') && is_copy_suffix(rest)).then_some(profile)
+}
+
 fn is_watchlist(name: &str) -> bool {
-    name == "watchlist.json"
-        || name
-            .strip_prefix("watchlist")
-            .and_then(|s| s.strip_suffix(".json"))
-            .is_some_and(|s| s.starts_with('-') || s.starts_with('.') || s.starts_with(" ("))
+    is_shared_watchlist(name) || watchlist_profile(name).is_some()
+}
+
+/// Splits the folder's lists into the profile's own files and, only while no
+/// profile has a list yet, the shared files to start it from.
+fn split_lists(files: Vec<PutIoFile>, profile: &str) -> (Vec<PutIoFile>, Vec<PutIoFile>) {
+    let any_profile = files.iter().any(|f| watchlist_profile(&f.name).is_some());
+    let (own, others): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|f| watchlist_profile(&f.name) == Some(profile));
+    let seed = others
+        .into_iter()
+        .filter(|f| !any_profile && is_shared_watchlist(&f.name))
+        .collect();
+    (own, seed)
 }
 
 pub fn merge_entry(entries: &mut BTreeMap<String, Entry>, entry: Entry) {
@@ -93,7 +122,7 @@ async fn resolve_watchlist_folder(
     token: &str,
     cached_folder_id: Option<u64>,
     create_if_missing: bool,
-) -> Result<Option<(u64, Vec<super::types::PutIoFile>)>> {
+) -> Result<Option<(u64, Vec<PutIoFile>)>> {
     if let Some(folder_id) = cached_folder_id {
         match list_folder(client, token, folder_id).await {
             Ok(listing) => {
@@ -128,31 +157,14 @@ async fn resolve_watchlist_folder(
     Ok(Some((folder_id, files)))
 }
 
-pub async fn sync_with_local(
+async fn read_lists(
     client: &PutioClient,
     token: &str,
-    local_entries: &[Entry],
-    push_local: bool,
-    cached_folder_id: Option<u64>,
-    can_upload: impl Fn() -> bool,
-) -> Result<SyncOutput> {
-    ensure!(
-        !token.is_empty(),
-        "Sign in to put.io to use your watchlist."
-    );
-    let has_local = !local_entries.is_empty();
-    let Some((folder_id, files)) =
-        resolve_watchlist_folder(client, token, cached_folder_id, push_local && has_local).await?
-    else {
-        return Ok(SyncOutput {
-            all_entries: local_entries.to_vec(),
-            folder_id: None,
-        });
-    };
-
-    let mut remote_entries = BTreeMap::new();
+    files: &[PutIoFile],
+) -> Result<BTreeMap<String, Entry>> {
+    let mut entries = BTreeMap::new();
     let mut total_bytes: usize = 0;
-    for file in &files {
+    for file in files {
         let remaining = MAX_WATCHLIST_TOTAL_BYTES.saturating_sub(total_bytes);
         ensure!(
             remaining > 0,
@@ -170,11 +182,46 @@ pub async fn sync_with_local(
             "Unsupported watchlist version. Update PutMPV before editing this list."
         );
         for entry in doc.entries {
-            merge_entry(&mut remote_entries, entry);
+            merge_entry(&mut entries, entry);
         }
     }
+    Ok(entries)
+}
+
+pub async fn sync_with_local(
+    client: &PutioClient,
+    token: &str,
+    profile: &str,
+    local_entries: &[Entry],
+    push_local: bool,
+    cached_folder_id: Option<u64>,
+    can_upload: impl Fn() -> bool,
+) -> Result<SyncOutput> {
+    ensure!(
+        !token.is_empty(),
+        "Sign in to put.io to use your watchlist."
+    );
+    ensure!(
+        !profile.is_empty(),
+        "Choose a Watch Sync profile to share a watchlist."
+    );
+    let has_local = !local_entries.is_empty();
+    let Some((folder_id, files)) =
+        resolve_watchlist_folder(client, token, cached_folder_id, push_local && has_local).await?
+    else {
+        return Ok(SyncOutput {
+            all_entries: local_entries.to_vec(),
+            folder_id: None,
+        });
+    };
+
+    let (files, seed) = split_lists(files, profile);
+    let remote_entries = read_lists(client, token, &files).await?;
 
     let mut merged = remote_entries.clone();
+    for entry in read_lists(client, token, &seed).await?.into_values() {
+        merge_entry(&mut merged, entry);
+    }
     for entry in local_entries {
         merge_entry(&mut merged, entry.clone());
     }
@@ -189,7 +236,8 @@ pub async fn sync_with_local(
             entries: merged.values().cloned().collect(),
         };
         let body = serialize_bounded_document(&doc)?;
-        let uploaded = upload_file(client, token, folder_id, "watchlist.json", body).await?;
+        let name = format!("{profile}_watchlist.json");
+        let uploaded = upload_file(client, token, folder_id, &name, body).await?;
         // Only retire snapshots we actually read. Concurrent uploads remain mergeable.
         let old: Vec<_> = files
             .iter()
@@ -208,8 +256,8 @@ pub async fn sync_with_local(
                 Err(e) => tracing::warn!("watchlist snapshot cleanup failed: {e}"),
             }
         }
-        if uploaded.name != "watchlist.json" {
-            if let Err(e) = rename_file(client, token, uploaded.id, "watchlist.json").await {
+        if uploaded.name != name {
+            if let Err(e) = rename_file(client, token, uploaded.id, &name).await {
                 tracing::warn!("watchlist rename failed: {e}");
             }
         }
@@ -258,6 +306,37 @@ mod tests {
         merge_entry(&mut entries, entry(MediaKind::Tv, 3, false));
         assert!(!entries["tv:42"].deleted);
     }
+    fn file(name: &str) -> PutIoFile {
+        serde_json::from_value(serde_json::json!({ "id": 1, "name": name })).unwrap()
+    }
+    fn names(files: &[PutIoFile]) -> Vec<&str> {
+        files.iter().map(|f| f.name.as_str()).collect()
+    }
+    #[test]
+    fn each_profile_reads_its_own_list() {
+        let shared = || vec![file("watchlist.json"), file("watchlist (1).json")];
+        // Before any profile has a list, the shared one is carried over.
+        let (own, seed) = split_lists(shared(), "sam");
+        assert!(own.is_empty());
+        assert_eq!(names(&seed), ["watchlist.json", "watchlist (1).json"]);
+
+        let mut folder = shared();
+        folder.push(file("sam_watchlist.json"));
+        folder.push(file("sam_watchlist (1).json"));
+        folder.push(file("sam-b_watchlist.json"));
+        let (own, seed) = split_lists(folder, "sam");
+        assert_eq!(
+            names(&own),
+            ["sam_watchlist.json", "sam_watchlist (1).json"]
+        );
+        assert!(seed.is_empty());
+
+        // Once one profile has a list, another starts empty.
+        let mut folder = shared();
+        folder.push(file("sam_watchlist.json"));
+        let (own, seed) = split_lists(folder, "alex");
+        assert!(own.is_empty() && seed.is_empty());
+    }
     #[test]
     fn recognizes_only_watchlist_snapshots() {
         for name in [
@@ -265,6 +344,8 @@ mod tests {
             "watchlist-abc.json",
             "watchlist.xyz.json",
             "watchlist (1).json",
+            "sam_watchlist.json",
+            "sam-b_watchlist (2).json",
         ] {
             assert!(is_watchlist(name));
         }

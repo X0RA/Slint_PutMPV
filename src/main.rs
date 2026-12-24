@@ -152,6 +152,9 @@ fn main() -> Result<()> {
     ctx.embedded_player.flush_settings();
     ctx.services.watch_sync.shutdown_blocking();
     ctx.services.watchlist_sync.shutdown_blocking();
+    if let Err(e) = ctx.services.tmdb_store.flush() {
+        tracing::warn!("could not save the TMDB cache: {e:#}");
+    }
     drop(rt);
     Ok(())
 }

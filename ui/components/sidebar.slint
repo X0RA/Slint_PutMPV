@@ -422,7 +422,8 @@ export component Sidebar inherits Rectangle {
     in property <bool> trash_open: false;
     in property <int> trash_count: 0;
     in property <int> watchlist_count: 0;
-    in property <bool> watchlist_enabled: true;
+    in property <bool> watchlist_enabled;
+    in property <bool> show_discover;
     in property <bool> update_available: false;
     in property <string> app_version: "";
     in property <string> storage_label: "";
@@ -671,9 +672,9 @@ export component Sidebar inherits Rectangle {
                 clicked => { root.go_torrents(); }
             }
 
-            SidebarNavItem {
-                label: "Discover";
-                icon_name: "compass";
+            if root.show_discover || root.watchlist_enabled : SidebarNavItem {
+                label: root.show_discover ? "Discover" : "Watchlist";
+                icon_name: root.show_discover ? "compass" : "bookmark";
                 active: root.active_view == 9 || root.active_view == 11;
                 clicked => { root.go_discover(); }
             }
@@ -1038,11 +1039,11 @@ export component Sidebar inherits Rectangle {
                 }
             }
 
-            HorizontalLayout {
+            if root.show_discover || root.watchlist_enabled : HorizontalLayout {
                 alignment: center;
                 SidebarRailItem {
-                    icon_name: "compass";
-                    tooltip: "Discover";
+                    icon_name: root.show_discover ? "compass" : "bookmark";
+                    tooltip: root.show_discover ? "Discover" : "Watchlist";
                     active: root.active_view == 9 || root.active_view == 11;
                     clicked => { root.go_discover(); }
                 }

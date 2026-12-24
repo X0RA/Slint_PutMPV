@@ -68,7 +68,7 @@ pub fn write_atomic_compact<T: Serialize>(path: &Path, value: &T) -> Result<()> 
     write_bytes(path, &serde_json::to_vec(value)?)
 }
 
-fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().context("path has no parent directory")?;
     std::fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;

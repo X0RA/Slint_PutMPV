@@ -282,6 +282,16 @@ impl PlayerEngine {
             .map_err(|e| anyhow!("{e}"))
     }
 
+    /// Move one video frame and stay paused there.
+    pub fn frame_step(&self, backward: bool) -> Result<()> {
+        let command = if backward {
+            "frame-back-step"
+        } else {
+            "frame-step"
+        };
+        self.mpv.command(command, &[]).map_err(|e| anyhow!("{e}"))
+    }
+
     /// Precise (frame-accurate) absolute seek.
     pub fn seek(&self, seconds: f64) -> Result<()> {
         self.seek_absolute(seconds, "absolute+exact")

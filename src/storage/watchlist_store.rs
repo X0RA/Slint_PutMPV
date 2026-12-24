@@ -24,6 +24,8 @@ struct LocalWatchlistFile {
 #[derive(Debug, Clone)]
 pub struct WatchlistStore {
     path: PathBuf,
+    /// Watch Sync profile slug. Empty for the list kept only on this device.
+    profile: String,
     account_hash: Option<String>,
     entries: BTreeMap<String, Entry>,
     dirty: bool,
@@ -67,10 +69,30 @@ impl WatchlistStore {
         };
         Ok(Self {
             path,
+            profile: String::new(),
             account_hash,
             entries,
             dirty,
         })
+    }
+
+    fn file_name(profile: &str) -> String {
+        if profile.is_empty() {
+            "watchlist.json".into()
+        } else {
+            format!("watchlist-{profile}.json")
+        }
+    }
+
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
+
+    /// The list of another profile, stored beside this one.
+    pub fn for_profile(&self, profile: &str) -> Result<Self> {
+        let mut store = Self::load_from(self.path.with_file_name(Self::file_name(profile)))?;
+        store.profile = profile.to_string();
+        Ok(store)
     }
 
     pub fn path(&self) -> PathBuf {
@@ -176,6 +198,26 @@ impl WatchlistStore {
         self.account_hash = None;
         self.entries = empty;
         self.dirty = false;
+        Ok(())
+    }
+
+    /// Forgets every profile's list on this device.
+    pub fn clear_all(&mut self) -> Result<()> {
+        self.clear()?;
+        let Some(dir) = self.path.parent() else {
+            return Ok(());
+        };
+        for file in std::fs::read_dir(dir)? {
+            let path = file?.path();
+            let is_other_list = path != self.path
+                && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n == Self::file_name("")
+                        || (n.starts_with("watchlist-") && n.ends_with(".json"))
+                });
+            if is_other_list {
+                std::fs::remove_file(path)?;
+            }
+        }
         Ok(())
     }
 
@@ -306,6 +348,27 @@ mod tests {
             .is_err());
         assert_eq!(store.visible().len(), 1);
         assert_eq!(store.visible()[0].tmdb_id, 1);
+    }
+
+    #[test]
+    fn each_profile_keeps_its_own_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut local = WatchlistStore::load_from(dir.path().join("watchlist.json")).unwrap();
+        local
+            .apply_local_change(entry(1, MediaKind::Movie, "Dune", 0, false), "tok-a")
+            .unwrap();
+        let mut sam = local.for_profile("sam").unwrap();
+        assert_eq!(sam.profile(), "sam");
+        assert!(sam.visible().is_empty());
+        sam.apply_local_change(entry(2, MediaKind::Movie, "Arrival", 0, false), "tok-a")
+            .unwrap();
+        assert_eq!(sam.for_profile("").unwrap().visible()[0].tmdb_id, 1);
+
+        std::fs::write(dir.path().join("config.json"), b"{}").unwrap();
+        sam.clear_all().unwrap();
+        assert!(sam.visible().is_empty());
+        assert!(!dir.path().join("watchlist.json").exists());
+        assert!(dir.path().join("config.json").exists());
     }
 
     #[test]

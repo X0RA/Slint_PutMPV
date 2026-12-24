@@ -293,6 +293,7 @@ pub(super) fn install(app: &AppWindow, services: &Services) {
         Some(&handles),
     );
     app.set_watchlist_syncing(services.watchlist_sync.is_syncing());
+    app.set_watchlist_local(services.watchlist_sync.is_local());
 
     {
         let weak = app.as_weak();
@@ -421,6 +422,9 @@ pub(super) fn install(app: &AppWindow, services: &Services) {
                 // Immediately render cached local entries before background sync lands.
                 apply_entries(&app, sync.visible_entries(), Some(&handles));
                 app.set_watchlist_status("".into());
+                app.set_watchlist_local(sync.is_local());
+                // A sync dropped by a profile change reports nothing back.
+                app.set_watchlist_syncing(sync.is_syncing() && !sync.is_local());
             }
             sync.sync_background();
         }

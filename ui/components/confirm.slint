@@ -1,13 +1,19 @@
 import { Theme } from "../theme.slint";
 import { ButtonChip } from "./primitives.slint";
 
-export component LogoutConfirmOverlay inherits FocusScope {
+export component ConfirmOverlay inherits FocusScope {
+    in property <string> title;
+    // What is being acted on, such as a file name. Breaks anywhere so long names fit.
+    in property <string> subject;
+    in property <string> message;
+    in property <string> confirm_label;
+    in property <string> confirm_icon;
     callback confirm();
     callback dismiss();
 
     init => { self.focus(); }
 
-    // Escape backs out; logging out always takes a click.
+    // Escape backs out; confirming always takes a click.
     key-pressed(event) => {
         if (event.text == Key.Escape) {
             root.dismiss();
@@ -43,10 +49,26 @@ export component LogoutConfirmOverlay inherits FocusScope {
             spacing: 10px;
 
             Text {
-                text: "Are you sure you want to log out?";
+                text: root.title;
                 color: Theme.text;
                 font-size: 16px;
                 font-weight: 700;
+                font-family: Theme.ui_font;
+                wrap: word-wrap;
+            }
+
+            if root.subject != "" : Text {
+                text: root.subject;
+                color: Theme.text_dim;
+                font-size: 13px;
+                font-family: Theme.ui_font;
+                wrap: char-wrap;
+            }
+
+            if root.message != "" : Text {
+                text: root.message;
+                color: Theme.text_mute;
+                font-size: 12.5px;
                 font-family: Theme.ui_font;
                 wrap: word-wrap;
             }
@@ -62,8 +84,8 @@ export component LogoutConfirmOverlay inherits FocusScope {
                 }
 
                 ButtonChip {
-                    label: "Log out";
-                    icon_name: "logout";
+                    label: root.confirm_label;
+                    icon_name: root.confirm_icon;
                     danger: true;
                     clicked => { root.confirm(); }
                 }

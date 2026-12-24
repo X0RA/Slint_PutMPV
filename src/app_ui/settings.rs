@@ -9,12 +9,16 @@ use tracing::warn;
 
 use crate::putio::types::UnifiedDirectoryTree;
 use crate::putio::{self};
-use crate::storage::file_state::count_completed;
-use crate::{AppWindow, LocalDataRow};
+use crate::{AppWindow, LocalDataRow, SyncProfileRow};
 
 use super::state::UiState;
 use super::util::{path_label, source_to_index};
 use super::{Services, VIEW_SPLASH_AFTER_RESET};
+
+fn show_sync_status(app: &AppWindow, text: &str, error: bool) {
+    app.set_sync_status(text.into());
+    app.set_sync_status_error(error);
+}
 
 pub(crate) fn install(
     app: &AppWindow,
@@ -104,6 +108,7 @@ pub(crate) fn install(
             app.set_auto_metadata_fetch_enabled(config.auto_metadata_fetch());
             app.set_show_episode_skip_buttons(config.show_episode_skip_buttons());
             app.set_top_nav(config.top_nav());
+            app.set_show_discover(config.show_discover());
             app.set_watchlist_enabled(config.watchlist_enabled());
             if !app.get_mpv_config_dirty() {
                 let mpv = config.mpv_config();
@@ -116,31 +121,35 @@ pub(crate) fn install(
                 app.set_mpv_config_text(mpv.text.into());
             }
 
-            let profiles = sync_profiles.read().unwrap();
-            let labels = profiles
-                .iter()
-                .map(|p| {
-                    if p.total_played > 0 {
-                        format!("{} ({})", p.name, p.total_played).into()
-                    } else {
-                        p.name.as_str().into()
-                    }
-                })
-                .collect::<Vec<slint::SharedString>>();
-            app.set_sync_profile_labels(ModelRc::from(Rc::new(VecModel::from(labels))));
             let (active_slug, active_name) = config.file_state_sync_profile();
-            app.set_sync_active_profile(active_name.into());
-            if !active_slug.is_empty() {
-                if let Some(index) = profiles.iter().position(|p| p.slug == active_slug) {
-                    app.set_sync_existing_index(index as i32);
-                }
+            let active_name = if active_name.is_empty() {
+                active_slug.clone()
+            } else {
+                active_name
+            };
+            let mut rows: Vec<SyncProfileRow> = sync_profiles
+                .read()
+                .unwrap()
+                .iter()
+                .map(|p| SyncProfileRow {
+                    name: p.name.as_str().into(),
+                    watched: p.total_played as i32,
+                    active: p.slug == active_slug,
+                })
+                .collect();
+            // Show the profile in use even when the list could not be loaded.
+            if !active_slug.is_empty() && !rows.iter().any(|row| row.active) {
+                rows.insert(
+                    0,
+                    SyncProfileRow {
+                        name: active_name.as_str().into(),
+                        watched: -1,
+                        active: true,
+                    },
+                );
             }
-            drop(profiles);
-
-            let state_entries = file_state.read().unwrap();
-            app.set_sync_known_count(state_entries.entries().len() as i32);
-            app.set_sync_played_count(count_completed(state_entries.entries()) as i32);
-            drop(state_entries);
+            app.set_sync_profiles(ModelRc::from(Rc::new(VecModel::from(rows))));
+            app.set_sync_active_profile(active_name.into());
 
             let config_path = config.path();
             let file_state_path = file_state.read().unwrap().path();
@@ -195,8 +204,9 @@ pub(crate) fn install(
                     enabled: true,
                 },
                 LocalDataRow {
-                    name: "Watchlist cache".into(),
-                    desc: "Local watchlist cache synced with your put.io PutMPV folder.".into(),
+                    name: "Watchlist".into(),
+                    desc: "Copy on this device. Only a Watch Sync profile also keeps it on put.io."
+                        .into(),
                     path: path_label(&watchlist_path).into(),
                     enabled: true,
                 },
@@ -248,6 +258,25 @@ pub(crate) fn install(
                     );
                 }
                 app.set_top_nav(cfg.top_nav());
+            }
+        }
+    });
+
+    app.on_show_discover_changed({
+        let weak = weak.clone();
+        let cfg = config.clone();
+        move |enabled| {
+            let result = cfg.set_show_discover(enabled);
+            if let Some(app) = weak.upgrade() {
+                if let Err(e) = result {
+                    super::toast::show(
+                        &app,
+                        super::toast::ToastKind::Error,
+                        "Could not save Discover setting",
+                        e.to_string(),
+                    );
+                }
+                app.set_show_discover(cfg.show_discover());
             }
         }
     });
@@ -699,15 +728,6 @@ pub(crate) fn install(
         }
     });
 
-    app.on_sync_profile_selected({
-        let weak = weak.clone();
-        move |index| {
-            if let Some(app) = weak.upgrade() {
-                app.set_sync_existing_index(index);
-            }
-        }
-    });
-
     app.on_sync_refresh_profiles({
         let weak = weak.clone();
         let cfg = config.clone();
@@ -720,88 +740,57 @@ pub(crate) fn install(
                 return;
             };
             if token.is_empty() {
-                app.set_sync_status("Sign in before listing shared profiles.".into());
+                show_sync_status(&app, "Sign in to list profiles.", true);
                 return;
             }
-            app.set_sync_status("Loading shared profiles from put.io...".into());
+            app.set_sync_busy(true);
+            show_sync_status(&app, "Loading profiles…", false);
             let weak = weak.clone();
             let cfg = cfg.clone();
             let client = client.clone();
             let sync_profiles = sync_profiles.clone();
             rt.spawn(async move {
-                let message = match putio::sync::list_profiles(&client, &token, &cfg).await {
+                let error = match putio::sync::list_profiles(&client, &token, &cfg).await {
                     Ok(profiles) => {
-                        let count = profiles.len();
                         *sync_profiles.write().unwrap() = profiles;
-                        if count == 0 {
-                            "No shared profiles found in the PutMPV folder on put.io.".to_string()
-                        } else {
-                            format!(
-                                "Loaded {count} shared profile{} from put.io.",
-                                if count == 1 { "" } else { "s" }
-                            )
-                        }
+                        None
                     }
-                    Err(e) => format!("Could not load shared profiles from put.io: {e}"),
+                    Err(e) => Some(format!("Could not load profiles from put.io: {e}")),
                 };
                 let _ = weak.upgrade_in_event_loop(move |app| {
-                    app.set_sync_status(message.into());
+                    app.set_sync_busy(false);
+                    let failed = error.is_some();
+                    show_sync_status(&app, &error.unwrap_or_default(), failed);
                     app.invoke_settings_refresh();
                 });
             });
         }
     });
 
-    app.on_sync_use_existing({
-        let weak = weak.clone();
-        let rt = rt.clone();
-        let profiles = sync_profiles.clone();
-        let watch_sync = services.watch_sync.clone();
-        move || {
-            let Some(app) = weak.upgrade() else {
-                return;
-            };
-            let index = app.get_sync_existing_index();
-            let Some(profile) = profiles.read().unwrap().get(index as usize).cloned() else {
-                app.set_sync_status("Choose a shared profile first.".into());
-                return;
-            };
-            app.set_sync_status(format!("Using shared profile {}...", profile.name).into());
-            let weak = weak.clone();
-            let watch_sync = watch_sync.clone();
-            rt.spawn(async move {
-                let message = match watch_sync.use_profile(&profile.name).await {
-                    Ok(_) => format!("Using shared profile {}.", profile.name),
-                    Err(e) => format!("Could not use profile: {e}"),
-                };
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    app.set_sync_status(message.into());
-                    app.invoke_settings_refresh();
-                });
-            });
-        }
-    });
-
-    app.on_sync_use_new({
+    app.on_sync_use_profile({
         let weak = weak.clone();
         let cfg = config.clone();
         let client = services.client.clone();
         let rt = rt.clone();
         let sync_profiles = sync_profiles.clone();
         let watch_sync = services.watch_sync.clone();
-        move || {
+        move |name| {
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            let name = app.get_sync_new_name().to_string();
-            app.set_sync_status(format!("Creating or using profile {}...", name).into());
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                return;
+            }
+            app.set_sync_busy(true);
+            show_sync_status(&app, &format!("Switching to {name}…"), false);
             let weak = weak.clone();
             let cfg = cfg.clone();
             let client = client.clone();
             let sync_profiles = sync_profiles.clone();
             let watch_sync = watch_sync.clone();
             rt.spawn(async move {
-                let message = match watch_sync.use_profile(&name).await {
+                let error = match watch_sync.use_profile(&name).await {
                     Ok(_) => {
                         let token = cfg.oauth_token();
                         if !token.is_empty() {
@@ -811,12 +800,18 @@ pub(crate) fn install(
                                 *sync_profiles.write().unwrap() = profiles;
                             }
                         }
-                        format!("Using shared profile {}.", name)
+                        None
                     }
-                    Err(e) => format!("Could not create/use profile: {e}"),
+                    Err(e) => Some(format!("Could not use {name}: {e}")),
                 };
                 let _ = weak.upgrade_in_event_loop(move |app| {
-                    app.set_sync_status(message.into());
+                    app.set_sync_busy(false);
+                    let failed = error.is_some();
+                    if !failed {
+                        app.set_sync_new_name("".into());
+                    }
+                    show_sync_status(&app, &error.unwrap_or_default(), failed);
+                    app.invoke_watchlist_refresh();
                     app.invoke_settings_refresh();
                 });
             });
@@ -831,16 +826,19 @@ pub(crate) fn install(
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            app.set_sync_status("Syncing watched state...".into());
+            app.set_sync_busy(true);
+            show_sync_status(&app, "Syncing…", false);
             let weak = weak.clone();
             let watch_sync = watch_sync.clone();
             rt.spawn(async move {
-                let message = match watch_sync.sync_now().await {
-                    Ok(()) => "Watched state synced.".to_string(),
-                    Err(e) => format!("Could not sync watched state: {e}"),
-                };
+                let result = watch_sync.sync_now().await;
                 let _ = weak.upgrade_in_event_loop(move |app| {
-                    app.set_sync_status(message.into());
+                    app.set_sync_busy(false);
+                    match result {
+                        Ok(()) => show_sync_status(&app, "Synced.", false),
+                        Err(e) => show_sync_status(&app, &format!("Could not sync: {e}"), true),
+                    }
+                    app.invoke_watchlist_refresh();
                     app.invoke_settings_refresh();
                 });
             });
@@ -851,12 +849,15 @@ pub(crate) fn install(
         let weak = weak.clone();
         let cfg = config.clone();
         move || {
-            let message = match putio::sync::disable_sync(&cfg) {
-                Ok(()) => "Watch sync disabled.".to_string(),
-                Err(e) => format!("Could not disable sync: {e}"),
-            };
+            let result = putio::sync::disable_sync(&cfg);
             if let Some(app) = weak.upgrade() {
-                app.set_sync_status(message.into());
+                match result {
+                    Ok(()) => show_sync_status(&app, "", false),
+                    Err(e) => {
+                        show_sync_status(&app, &format!("Could not turn sync off: {e}"), true)
+                    }
+                }
+                app.invoke_watchlist_refresh();
                 app.invoke_settings_refresh();
             }
         }
@@ -955,10 +956,10 @@ pub(crate) fn install(
                         Ok(()) => {
                             super::watchlist::clear_ui(&app);
                             if had_unsynced {
-                                "Cleared local watchlist cache (unsynced local edits discarded)."
+                                "Cleared the watchlist on this device (unsynced edits discarded)."
                                     .to_string()
                             } else {
-                                "Cleared local watchlist cache.".to_string()
+                                "Cleared the watchlist on this device.".to_string()
                             }
                         }
                         Err(e) => format!("Could not clear watchlist cache: {e}"),
@@ -1011,7 +1012,7 @@ pub(crate) fn install(
             }
             let message = match cfg.reset_to_defaults() {
                 Ok(()) => {
-                    let _ = watchlist_sync.clear_local();
+                    let _ = watchlist_sync.clear_all();
                     if let Some(app) = weak.upgrade() {
                         app.set_mpv_config_dirty(false);
                         app.set_mpv_config_status(

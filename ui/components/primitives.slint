@@ -422,6 +422,7 @@ export component TextFieldBox inherits Rectangle {
     in property <bool> masked: false;
     in property <bool> read_only: false;
     callback edited();
+    callback accepted();
 
     height: 36px;
     border-radius: 6px;
@@ -464,6 +465,7 @@ export component TextFieldBox inherits Rectangle {
         selection-background-color: Theme.accent;
         vertical-alignment: center;
         enabled: !root.read_only && root.value == "";
+        accepted => { root.accepted(); }
         changed text => {
             if (root.value == "") {
                 root.text = self.text;

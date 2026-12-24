@@ -30,6 +30,8 @@ export component TopNavBar inherits Rectangle {
     callback go_media();
     callback go_torrents();
     callback go_discover();
+    in property <bool> show_discover;
+    in property <bool> watchlist_enabled;
     callback open_global_search();
     callback go_files();
     callback go_transfers();
@@ -133,11 +135,11 @@ export component TopNavBar inherits Rectangle {
             }
         }
 
-        VerticalLayout {
+        if root.show_discover || root.watchlist_enabled : VerticalLayout {
             alignment: center;
             TopNavButton {
-                label: "Discover";
-                icon_name: "compass";
+                label: root.show_discover ? "Discover" : "Watchlist";
+                icon_name: root.show_discover ? "compass" : "bookmark";
                 active: root.active_view == 9 || root.active_view == 11;
                 clicked => { root.go_discover(); }
             }

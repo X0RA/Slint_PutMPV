@@ -18,7 +18,7 @@ use crate::putio::types::{DirectoryNode, UnifiedDirectoryTree};
 use crate::storage::file_state::{FileStateEntry, FileStateStore};
 use crate::storage::imdb_store::ImdbCache;
 use crate::storage::matched_store::{MatchedData, MatchedStore};
-use crate::storage::tmdb_store::{CacheEntry, TMDBStore};
+use crate::storage::tmdb_store::{CacheEntry, TMDBStore, EPISODE_PEOPLE};
 use crate::{AppWindow, TvDetailItem, TvEpisodeCredit, TvEpisodeRow, TvHeroBadge, TvSeasonTab};
 
 use super::media::{
@@ -244,8 +244,8 @@ fn build_episode_credits(
 ) -> (Vec<TvEpisodeCredit>, Vec<String>) {
     let mut out: Vec<TvEpisodeCredit> = Vec::new();
     let mut photos: Vec<String> = Vec::new();
-    for g in ep.guest_stars.iter().take(4) {
-        if out.len() >= 4 {
+    for g in ep.guest_stars.iter().take(EPISODE_PEOPLE) {
+        if out.len() >= EPISODE_PEOPLE {
             break;
         }
         let role = if !g.character.trim().is_empty() {
@@ -266,7 +266,7 @@ fn build_episode_credits(
         if job.is_empty() || c.name.trim().is_empty() {
             continue;
         }
-        if out.len() >= 8 || crew_added >= 4 {
+        if out.len() >= 2 * EPISODE_PEOPLE || crew_added >= EPISODE_PEOPLE {
             break;
         }
         out.push(TvEpisodeCredit {
