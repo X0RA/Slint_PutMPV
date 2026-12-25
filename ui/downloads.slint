@@ -1,0 +1,74 @@
+// State and actions of the download queue. A global, because every page that shows a file
+// can start a download or mark the file as being on this device.
+
+export struct DownloadRow {
+    // "f:<file id>" or "g:<group key>"
+    id: string,
+    title: string,
+    meta: string,
+    // 0 = running, 1 = waiting, 2 = done, 3 = failed, 4 = paused, 5 = queued
+    state: int,
+    progress: float,
+    is_group: bool,
+    expanded: bool,
+    // Belongs to the group above it.
+    nested: bool,
+    can_pause: bool,
+    can_resume: bool,
+    can_play: bool,
+    on_device: bool,
+}
+
+export global Downloads {
+    in property <bool> enabled: true;
+    in property <string> library_dir: "";
+    in property <[DownloadRow]> rows;
+    in property <int> total_count: 0;
+    in property <int> active_count: 0;
+    in property <int> done_count: 0;
+    in property <int> failed_count: 0;
+    in property <string> status: "";
+    in property <bool> can_pause_all: false;
+    in property <bool> can_resume_all: false;
+
+    in-out property <bool> settings_open: false;
+    in property <int> at_once: 2;
+    in property <int> connections: 4;
+    // MB per second for all downloads together, 0 for no limit.
+    in property <int> speed_limit: 0;
+    callback change_limits(at_once: int, connections: int, speed_limit: int);
+
+    // 0 = All, 1 = Active, 2 = Completed, 3 = Failed
+    in-out property <int> filter: 0;
+    in-out property <string> query: "";
+
+    // Passed to file_state so that bindings are evaluated again when something changed.
+    in property <int> revision: 0;
+    // 0 = only on put.io, 1 = in the queue, 2 = on this device
+    pure callback file_state(id: string, revision: int) -> int;
+
+    in-out property <bool> confirm_open: false;
+    in property <string> confirm_title;
+    in property <string> confirm_subject;
+    in property <string> confirm_message;
+    in property <string> confirm_label;
+    callback confirmed();
+
+    callback set_enabled(on: bool);
+    callback choose_library();
+    callback open_library();
+    // A put.io file or folder ID.
+    callback download(id: string);
+    callback download_season();
+    callback remove_local(id: string);
+
+    callback refresh();
+    callback toggle_group(id: string);
+    callback play(id: string);
+    callback pause(id: string);
+    callback resume(id: string);
+    callback remove(id: string);
+    callback pause_all();
+    callback resume_all();
+    callback clear_done();
+}

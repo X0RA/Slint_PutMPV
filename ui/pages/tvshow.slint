@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
+import { Downloads } from "../downloads.slint";
 import { ButtonChip, IconButton } from "../components/primitives.slint";
 import { LoadingSpinner } from "../components/loading-spinner.slint";
 import { Icon } from "../components/icons.slint";
@@ -477,6 +478,47 @@ export component TvShowPage inherits Rectangle {
                                     }
                                 }
 
+                                if Downloads.enabled && root.movie_mode && root.first_file_id != "" : Rectangle {
+                                    property <int> local_state: Downloads.file_state(root.first_file_id, Downloads.revision);
+                                    width: dl-row.preferred-width;
+                                    height: 42px;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: dl-t.has-hover ? #ffffff30 : #ffffff1a;
+                                    background: dl-t.has-hover ? #ffffff18 : #ffffff0e;
+
+                                    dl-row := HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 16px;
+                                        spacing: 7px;
+                                        height: parent.height;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Icon {
+                                                name: local_state == 2 ? "hard-drive" : "download";
+                                                icon_size: 14px;
+                                                tint: local_state == 2 ? Theme.success : Theme.text;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: local_state == 2 ? "On this device" : local_state == 1 ? "Downloading…" : "Download";
+                                            color: Theme.text;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            font-family: Theme.ui_font;
+                                        }
+                                    }
+
+                                    dl-t := TouchArea {
+                                        enabled: local_state == 0;
+                                        mouse-cursor: self.enabled ? pointer : default;
+                                        clicked => { Downloads.download(root.first_file_id); }
+                                    }
+                                }
+
                                 if root.movie_mode : Rectangle {
                                     width: mw-row.preferred-width;
                                     height: 42px;
@@ -756,6 +798,15 @@ export component TvShowPage inherits Rectangle {
                                 font-family: Theme.ui_font;
                             }
                         }
+
+                        if Downloads.enabled && !root.movie_mode && root.episodes.length > 0 : VerticalLayout {
+                            alignment: start;
+                            ButtonChip {
+                                label: "Download season";
+                                icon_name: "download";
+                                clicked => { Downloads.download_season(); }
+                            }
+                        }
                     }
                 }
 
@@ -1014,6 +1065,31 @@ export component TvShowPage inherits Rectangle {
                                                 label: episode-row.in-progress ? "Resume" : "Play";
                                                 icon_name: "play";
                                                 clicked => { root.play_episode(ep.file_id); }
+                                            }
+
+                                            if Downloads.enabled && !episode-row.is-missing : Rectangle {
+                                                property <int> local_state: Downloads.file_state(ep.file_id, Downloads.revision);
+                                                width: 30px;
+                                                height: 30px;
+                                                border-radius: 7px;
+                                                background: ep-dl-t.has-hover ? Theme.surface_hi : transparent;
+                                                accessible-role: button;
+                                                accessible-label: self.local_state == 2 ? "On this device" : self.local_state == 1 ? "Downloading" : "Download episode";
+                                                accessible-action-default => { ep-dl-t.clicked(); }
+
+                                                Icon {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    name: local_state == 2 ? "hard-drive" : "download";
+                                                    icon_size: 14px;
+                                                    tint: local_state == 2 ? Theme.success : local_state == 1 ? Theme.accent : Theme.text_mute;
+                                                }
+
+                                                ep-dl-t := TouchArea {
+                                                    enabled: local_state == 0;
+                                                    mouse-cursor: self.enabled ? pointer : default;
+                                                    clicked => { Downloads.download(ep.file_id); }
+                                                }
                                             }
 
                                             if !episode-row.is-missing : Rectangle {

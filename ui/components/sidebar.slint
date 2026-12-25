@@ -1,5 +1,6 @@
 import { Theme } from "../theme.slint";
 import { Icon } from "./icons.slint";
+import { Downloads } from "../downloads.slint";
 
 component SidebarNavItem inherits Rectangle {
     in property <string> label;
@@ -443,6 +444,7 @@ export component Sidebar inherits Rectangle {
     callback open_global_search();
     callback go_files();
     callback go_transfers();
+    callback go_downloads();
     callback go_trash();
     callback go_settings();
     callback logout();
@@ -631,6 +633,14 @@ export component Sidebar inherits Rectangle {
                 icon_name: "download";
                 active: root.active_view == 5;
                 clicked => { root.go_transfers(); }
+            }
+
+            if Downloads.enabled : SidebarNavItem {
+                label: "Downloads";
+                icon_name: "hard-drive";
+                active: root.active_view == 13;
+                badge: Downloads.active_count > 0 ? "\{Downloads.active_count}" : "";
+                clicked => { root.go_downloads(); }
             }
 
             SidebarNavItem {
@@ -985,6 +995,16 @@ export component Sidebar inherits Rectangle {
                     tooltip: "Transfers";
                     active: root.active_view == 5;
                     clicked => { root.go_transfers(); }
+                }
+            }
+
+            if Downloads.enabled : HorizontalLayout {
+                alignment: center;
+                SidebarRailItem {
+                    icon_name: "hard-drive";
+                    tooltip: "Downloads";
+                    active: root.active_view == 13;
+                    clicked => { root.go_downloads(); }
                 }
             }
 

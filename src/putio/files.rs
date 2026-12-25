@@ -85,6 +85,25 @@ pub async fn build_tree(
     })
 }
 
+/// List one folder and everything below it, straight from put.io.
+pub async fn list_subtree(
+    client: PutioClient,
+    token: String,
+    folder: PutIoFile,
+) -> Result<DirectoryNode, ApiError> {
+    let parent_id = folder.id;
+    build_node(
+        client,
+        Arc::new(token),
+        Some(folder),
+        parent_id,
+        Arc::new(Semaphore::new(MAX_CONCURRENT)),
+        Arc::default(),
+        Arc::default(),
+    )
+    .await
+}
+
 fn now_iso8601() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

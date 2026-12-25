@@ -1,0 +1,73 @@
+import { DownloadsPage } from "../pages/downloads.slint";
+import { Downloads, DownloadRow } from "../downloads.slint";
+import { DownloadSettings } from "../components/download-settings.slint";
+import { Theme } from "../theme.slint";
+
+export { Downloads }
+
+// Every state a row can be in. For the empty state, see the empty preview below.
+export component DownloadsPreview inherits Window {
+    title: "Downloads preview";
+    preferred-width: 1100px;
+    preferred-height: 760px;
+    background: Theme.bg;
+    default-font-family: Theme.ui_font;
+
+    private property <[DownloadRow]> samples: [
+        { id: "g:1", title: "Some Show Season 1", meta: "1 of 3 files · 3.10 GB of 6.20 GB · 24.10 MB/s · 2m left", state: 0, progress: 0.5, is_group: true, expanded: true, can_pause: true },
+        { id: "f:1", title: "Some.Show.S01E01.1080p.mkv", meta: "2.10 GB · Some Show Season 1", state: 2, progress: 1, nested: true, can_play: true, on_device: true },
+        { id: "f:2", title: "Some.Show.S01E02.1080p.mkv", meta: "1.00 GB of 2.05 GB · 24.10 MB/s · 44s left", state: 0, progress: 0.49, nested: true, can_pause: true },
+        { id: "f:3", title: "Some.Show.S01E03.1080p.mkv", meta: "In queue · 2.05 GB", state: 5, nested: true, can_pause: true },
+        { id: "f:4", title: "Checking.Movie.2160p.mkv", meta: "Checking the file", state: 0, progress: 0.8, can_pause: true },
+        { id: "f:5", title: "Offline.Movie.1080p.mkv", meta: "Waiting for connection · 4.00 GB of 9.00 GB", state: 1, progress: 0.44, can_pause: true },
+        { id: "f:6", title: "A.Movie.With.A.Very.Long.Release.Name.That.Does.Not.Fit.On.One.Line.Even.In.A.Wide.Window.2160p.UHD.BluRay.REMUX.HDR10.DoVi.TrueHD.7.1.Atmos.mkv", meta: "Paused · 11.00 GB of 61.20 GB", state: 4, progress: 0.18, can_resume: true },
+        { id: "f:7", title: "Failed.Movie.mkv", meta: "The disk is full", state: 3, progress: 0.62, can_resume: true },
+        { id: "f:8", title: "Finished.Movie.mkv", meta: "8.40 GB", state: 2, progress: 1, can_play: true, on_device: true },
+    ];
+
+    init => {
+        Downloads.rows = root.samples;
+        Downloads.library_dir = "/home/me/Videos";
+        Downloads.total_count = 8;
+        Downloads.active_count = 5;
+        Downloads.done_count = 2;
+        Downloads.failed_count = 1;
+        Downloads.can_pause_all = true;
+        Downloads.status = "24.10 MB/s · 9m left";
+    }
+
+    DownloadsPage { }
+}
+
+export component DownloadsEmptyPreview inherits Window {
+    title: "Downloads preview (empty)";
+    preferred-width: 1100px;
+    preferred-height: 760px;
+    background: Theme.bg;
+    default-font-family: Theme.ui_font;
+
+    DownloadsPage { }
+}
+
+export component DownloadSettingsPreview inherits Window {
+    title: "Download settings preview";
+    preferred-width: 1100px;
+    preferred-height: 760px;
+    background: Theme.bg;
+    default-font-family: Theme.ui_font;
+
+    // Off to test the state before a folder is chosen.
+    in property <bool> has_library: true;
+
+    init => {
+        Downloads.library_dir = root.has_library
+            ? "/run/media/me/A drive with a long name/Videos/Everything downloaded from put.io/Library"
+            : "";
+    }
+
+    DownloadsPage { }
+    DownloadSettings {
+        width: parent.width;
+        height: parent.height;
+    }
+}

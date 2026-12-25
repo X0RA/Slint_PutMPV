@@ -17,6 +17,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use tokio::runtime::Runtime;
 use tracing::warn;
 
+use crate::downloads::library::{Lookup, Wanted};
 use crate::putio::{self, PutioClient};
 use crate::storage::config::ConfigStore;
 use crate::storage::track_prefs::{
@@ -65,6 +66,8 @@ struct PlayerPlaybackState {
     subtitles: subtitles::Session,
     segments: segments::Session,
     tried_fallback: bool,
+    /// put.io's stream of the original file, set while the downloaded copy plays.
+    stream_url: Option<String>,
     fallback_url: Option<String>,
     last_subtitle_track: Option<SharedString>,
     current_scope: Option<TrackScope>,
@@ -88,6 +91,7 @@ struct PlayerPlaybackState {
 
 const PREFETCH_URL_TTL: Duration = Duration::from_secs(600);
 const PREFETCH_BEFORE_END_SECS: f64 = 180.0;
+const LOCAL_LOOKUP_WAIT: Duration = Duration::from_secs(3);
 const INITIAL_PULL_PLAYBACK_WAIT: Duration = Duration::from_secs(10);
 
 /// Signalled (with the playback-state mutex) when an item's context resolves.
@@ -316,6 +320,7 @@ impl EmbeddedPlayer {
                 let mut state = playback_state.lock().unwrap();
                 state.active = false;
                 state.tried_fallback = false;
+                state.stream_url = None;
                 state.fallback_url = None;
                 state.current_scope = None;
                 state.start_position = None;
@@ -1075,6 +1080,11 @@ fn handle_playback_error(
         let mut state = playback_state.lock().unwrap();
         if !state.active {
             Recovery::Ignore
+        } else if let Some(url) = state.stream_url.take() {
+            // The downloaded copy does not play, so stream the file after all.
+            state.segments.reset();
+            state.subtitles.original_url = Some(url.clone());
+            Recovery::Fallback(url, state.start_position)
         } else if !state.tried_fallback && state.fallback_url.is_some() {
             state.tried_fallback = true;
             state.segments.reset();
@@ -1622,13 +1632,15 @@ fn start_queue_item(
     index: usize,
 ) {
     let token = config.oauth_token();
-    if token.is_empty() {
+    // A downloaded copy does not need put.io.
+    if token.is_empty() && metadata_stores.library.known_copy(item.file_id).is_none() {
         app.set_player_title("Sign in before playing media.".into());
         app.set_view(player_view);
         return;
     }
 
     let fallback_url = putio::stream::fallback_mp4_stream_url(&token, item.file_id);
+    let stream_url = putio::stream::original_stream_url(&token, item.file_id);
     watch_sync.on_session_end();
     {
         let mut state = playback_state.lock().unwrap();
@@ -1636,6 +1648,7 @@ fn start_queue_item(
         state.segments.reset();
         state.active = true;
         state.tried_fallback = false;
+        state.stream_url = None;
         state.fallback_url = Some(fallback_url.clone());
         state.last_subtitle_track = None;
         state.current_scope = None;
@@ -1682,28 +1695,49 @@ fn start_queue_item(
     rt.spawn(async move {
         // Local metadata lookups run alongside stream resolution, but never
         // delay opening the stream; FileLoaded waits for them if needed.
+        let context_stores = metadata_stores.clone();
         let context = tokio::task::spawn_blocking(move || {
-            context::resolve_item_context(&item_for_ctx, &metadata_stores)
+            context::resolve_item_context(&item_for_ctx, &context_stores)
         });
         let pull_sync = watch_sync.clone();
         let initial_pull = tokio::task::spawn_blocking(move || {
             pull_sync.wait_for_initial_pull(INITIAL_PULL_PLAYBACK_WAIT);
         });
-        let resolved = match prefetched_url {
-            Some(url) => Ok(url),
-            None => putio::stream::resolve_play_url(&client, &token, file_id).await,
+        let resolve = async {
+            match prefetched_url {
+                Some(url) => Ok(url),
+                None => putio::stream::resolve_play_url(&client, &token, file_id).await,
+            }
         };
+        let (local, resolved) = match find_local_copy(&metadata_stores, file_id).await {
+            LocalCopy::Found(path) => (Some(path), None),
+            LocalCopy::Missing => (None, Some(resolve.await)),
+            LocalCopy::Maybe(wanted, candidates) => {
+                let resolved = resolve.await;
+                let url = resolved.as_deref().ok();
+                let found = metadata_stores
+                    .library
+                    .confirm(&wanted, candidates, url)
+                    .await;
+                (found, Some(resolved))
+            }
+        };
+        let local = local.and_then(|path| path.to_str().map(str::to_owned));
         let _ = initial_pull.await;
         let _ = weak.upgrade_in_event_loop(move |app| {
             let mut state = playback_state.lock().unwrap();
             if state.subtitles.epoch != epoch {
                 return;
             }
-            state.subtitles.original_url = resolved.as_ref().ok().cloned();
-            let url = match resolved.as_deref() {
-                Ok(url) => url.to_owned(),
-                Err(_) => fallback_url.clone(),
+            let original = match local {
+                Some(path) => {
+                    state.stream_url = Some(stream_url);
+                    Some(path)
+                }
+                None => resolved.and_then(Result::ok),
             };
+            state.subtitles.original_url = original.clone();
+            let url = original.unwrap_or_else(|| fallback_url.clone());
             // Already on the fallback stream: a playback error must not retry it.
             if url == fallback_url {
                 state.tried_fallback = true;
@@ -1746,6 +1780,37 @@ fn start_queue_item(
         drop(state);
         CONTEXT_READY.notify_all();
     });
+}
+
+enum LocalCopy {
+    Found(std::path::PathBuf),
+    Maybe(Wanted, Vec<std::path::PathBuf>),
+    Missing,
+}
+
+/// Look for a downloaded copy without waiting for the network, or for long.
+async fn find_local_copy(stores: &PlaybackMetadataStores, file_id: u64) -> LocalCopy {
+    let stores = stores.clone();
+    let lookup = tokio::task::spawn_blocking(move || {
+        let Some((file, folders)) = stores.files.find_file(file_id) else {
+            // Deleted from put.io, but the downloaded copy stays.
+            return match stores.library.known_copy(file_id) {
+                Some(path) => LocalCopy::Found(path),
+                None => LocalCopy::Missing,
+            };
+        };
+        let wanted = Wanted::new(&file, &folders);
+        match stores.library.lookup(&wanted) {
+            Lookup::Found(path) => LocalCopy::Found(path),
+            Lookup::Maybe(candidates) => LocalCopy::Maybe(wanted, candidates),
+            Lookup::Missing => LocalCopy::Missing,
+        }
+    });
+    match tokio::time::timeout(LOCAL_LOOKUP_WAIT, lookup).await {
+        Ok(Ok(found)) => found,
+        // A sleeping or unreachable drive must not hold up streaming.
+        _ => LocalCopy::Missing,
+    }
 }
 
 fn maybe_prefetch_next_url(

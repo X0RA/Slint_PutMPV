@@ -1495,9 +1495,12 @@ pub(crate) fn install(
                         rt.spawn(delete);
                     });
                 }
-                "download" => {
-                    // TODO: implement download with file save dialog
-                }
+                "download" => app
+                    .global::<crate::Downloads>()
+                    .invoke_download(id.to_string().into()),
+                "remove-local" => app
+                    .global::<crate::Downloads>()
+                    .invoke_remove_local(format!("f:{id}").into()),
                 _ => {}
             }
         }

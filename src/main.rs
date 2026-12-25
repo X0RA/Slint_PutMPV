@@ -20,6 +20,7 @@ use storage::tvmaze_store::TVMazeStore;
 use storage::watchlist_store::WatchlistStore;
 
 mod app_ui;
+mod downloads;
 mod fileparser;
 mod metadata;
 mod player;
@@ -65,6 +66,13 @@ fn main() -> Result<()> {
         config.clone(),
         rt.clone(),
     );
+    let downloads = downloads::DownloadService::load(
+        &storage::config_dir()?,
+        config.clone(),
+        client.clone(),
+        files_store.clone(),
+        rt.clone(),
+    )?;
     let watchlist_sync = sync::watchlist_sync::WatchlistSyncService::new(
         watchlist_store.clone(),
         client.clone(),
@@ -87,6 +95,7 @@ fn main() -> Result<()> {
         matched: matched_store.clone(),
         tmdb: tmdb_store.clone(),
         tvmaze: tvmaze_store.clone(),
+        library: downloads.library.clone(),
     };
     let embedded_player = player::EmbeddedPlayer::install(
         &app,
@@ -122,6 +131,7 @@ fn main() -> Result<()> {
         watchlist_store,
         watchlist_sync,
         track_prefs,
+        downloads,
         client,
         rt: rt.clone(),
     };
@@ -150,6 +160,7 @@ fn main() -> Result<()> {
     app.run()?;
     ctx.embedded_player.stop();
     ctx.embedded_player.flush_settings();
+    ctx.services.downloads.shutdown_blocking();
     ctx.services.watch_sync.shutdown_blocking();
     ctx.services.watchlist_sync.shutdown_blocking();
     if let Err(e) = ctx.services.tmdb_store.flush() {

@@ -224,6 +224,13 @@ pub async fn search_progressive(
             if file_size < 131072 {
                 return None;
             }
+            // Playing the downloaded copy: its path takes the place of the stream URL.
+            if let Some(path) = original_url.clone().filter(|url| !url.starts_with("http")) {
+                return tokio::task::spawn_blocking(move || compute_local_hash(path.as_ref()))
+                    .await
+                    .ok()?
+                    .ok();
+            }
             let url = match original_url {
                 Some(url) => url,
                 None => putio::stream::resolve_play_url(client, token, file_id)
@@ -1319,7 +1326,7 @@ fn shared_client(
     Ok(cell.get_or_init(|| client).clone())
 }
 
-fn http_client() -> Result<Client> {
+pub(crate) fn http_client() -> Result<Client> {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     shared_client(&CLIENT, || Ok(client_builder().build()?))
 }
@@ -1401,7 +1408,7 @@ async fn range(client: &Client, url: &str, start: u64, size: u64) -> Result<Vec<
     Ok(data)
 }
 
-async fn compute_remote_hash(client: &Client, url: &str, size: u64) -> Result<String> {
+pub(crate) async fn compute_remote_hash(client: &Client, url: &str, size: u64) -> Result<String> {
     if size < 131072 {
         bail!("Video too small to identify");
     }
@@ -1409,6 +1416,22 @@ async fn compute_remote_hash(client: &Client, url: &str, size: u64) -> Result<St
         range(client, url, 0, size),
         range(client, url, size - 65536, size)
     )?;
+    movie_hash(size, &first, &last)
+}
+
+/// The same hash for a file on this device.
+pub(crate) fn compute_local_hash(path: &std::path::Path) -> Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    if size < 131072 {
+        bail!("Video too small to identify");
+    }
+    let mut first = vec![0; 65536];
+    let mut last = vec![0; 65536];
+    file.read_exact(&mut first)?;
+    file.seek(SeekFrom::End(-65536))?;
+    file.read_exact(&mut last)?;
     movie_hash(size, &first, &last)
 }
 

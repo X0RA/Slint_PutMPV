@@ -2,6 +2,7 @@ import { ScrollView, ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { FileItem, PathSegment } from "../types.slint";
 import { Icon } from "../components/icons.slint";
+import { Downloads } from "../downloads.slint";
 import { ButtonChip, SegmentChip, SearchField, DetailValueRow, IconButton, RefreshIconButton } from "../components/primitives.slint";
 
 component MenuEntry inherits Rectangle {
@@ -54,6 +55,7 @@ component KebabMenu inherits Rectangle {
     in property <bool> is_watched: false;
     in property <bool> trash_mode: false;
     in property <string> item_id: "";
+    private property <int> local_state: Downloads.file_state(root.item_id, Downloads.revision);
     callback action(name: string, id: string);
     callback close();
 
@@ -81,7 +83,7 @@ component KebabMenu inherits Rectangle {
             MenuEntry { icon_name: "folder"; label: "Open"; clicked => { root.action("open-folder", root.item_id); } }
             MenuEntry { icon_name: "refresh"; label: "Rename"; clicked => { root.action("rename", root.item_id); } }
             MenuEntry { icon_name: "folder"; label: "Move to…"; disabled: true; clicked => { root.action("move", root.item_id); } }
-            MenuEntry { icon_name: "download"; label: "Zip and download"; disabled: true; clicked => { root.action("zip-download", root.item_id); } }
+            if Downloads.enabled : MenuEntry { icon_name: "download"; label: "Download folder"; clicked => { root.action("download", root.item_id); } }
         }
 
         if (!root.trash_mode && !root.is_folder) : VerticalLayout {
@@ -89,7 +91,13 @@ component KebabMenu inherits Rectangle {
             MenuEntry { icon_name: "play"; label: "Play"; clicked => { root.action("play", root.item_id); } }
             MenuEntry { icon_name: "refresh"; label: "Rename"; clicked => { root.action("rename", root.item_id); } }
             MenuEntry { icon_name: "folder"; label: "Move to"; disabled: true; clicked => { root.action("move", root.item_id); } }
-            MenuEntry { icon_name: "download"; label: "Download"; disabled: true; clicked => { root.action("download", root.item_id); } }
+            if Downloads.enabled && root.local_state != 2 : MenuEntry {
+                icon_name: "download";
+                label: root.local_state == 1 ? "Downloading…" : "Download";
+                disabled: root.local_state == 1;
+                clicked => { root.action("download", root.item_id); }
+            }
+            if root.local_state == 2 : MenuEntry { icon_name: "hard-drive"; label: "Remove local copy"; clicked => { root.action("remove-local", root.item_id); } }
             MenuEntry {
                 icon_name: "image";
                 label: root.is_watched ? "Mark as unwatched" : "Mark as watched";
@@ -198,6 +206,26 @@ component GridCard inherits Rectangle {
             }
         }
 
+        if (Downloads.file_state(root.item.id, Downloads.revision) == 2) : Rectangle {
+            x: parent.width - self.width - 8px;
+            y: parent.height - self.height - 9px;
+            width: 22px;
+            height: 20px;
+            border-radius: 5px;
+            border-width: 1px;
+            border-color: #4ade8044;
+            background: #102418ee;
+            accessible-role: image;
+            accessible-label: "On this device";
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                name: "hard-drive";
+                icon_size: 12px;
+                tint: Theme.success_text;
+            }
+        }
+
         Rectangle {
             x: 0px;
             y: parent.height - 1px;
@@ -273,6 +301,7 @@ component DetailPanel inherits Rectangle {
     callback close();
     callback play(id: string);
 
+    private property <int> local_state: Downloads.file_state(root.item.id, Downloads.revision);
     property <length> actions_height: root.item.is_media ? 92px : 50px;
 
     background: Theme.surface;
@@ -385,6 +414,7 @@ component DetailPanel inherits Rectangle {
             if (item.detail_extra_a_label != "") : extra-a := DetailValueRow { label: item.detail_extra_a_label; value: item.detail_extra_a_value; mono: true; }
             if (item.detail_extra_b_label != "") : extra-b := DetailValueRow { label: item.detail_extra_b_label; value: item.detail_extra_b_value; mono: true; }
             DetailValueRow { label: "Location"; value: item.location; }
+            if (root.local_state == 2) : DetailValueRow { label: "On this device"; value: "Yes"; }
         }
     }
 
@@ -412,10 +442,19 @@ component DetailPanel inherits Rectangle {
         ButtonChip {
             x: 0px;
             y: root.item.is_media ? 46px : 0px;
+            visible: Downloads.enabled || root.local_state == 2;
             width: (parent.width - 6px) / 2;
             height: 34px;
-            label: "Download";
-            icon_name: "download";
+            label: root.local_state == 2 ? "Remove copy" : root.local_state == 1 ? "Downloading…" : "Download";
+            icon_name: root.local_state == 2 ? "hard-drive" : "download";
+            enabled: root.local_state != 1;
+            clicked => {
+                if (root.local_state == 2) {
+                    Downloads.remove_local("f:" + root.item.id);
+                } else {
+                    Downloads.download(root.item.id);
+                }
+            }
         }
 
         ButtonChip {
@@ -1314,6 +1353,17 @@ export component FilesPage inherits FocusScope {
                             font-family: Theme.ui_font;
                             vertical-alignment: center;
                             overflow: elide;
+                        }
+
+                        if (Downloads.file_state(item.id, Downloads.revision) == 2) : VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                name: "hard-drive";
+                                icon_size: 13px;
+                                tint: Theme.success_text;
+                                accessible-role: image;
+                                accessible-label: "On this device";
+                            }
                         }
 
                         if (item.watch_badge_visible) : VerticalLayout {

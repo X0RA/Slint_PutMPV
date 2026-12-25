@@ -33,8 +33,10 @@ export component ConfirmOverlay inherits FocusScope {
     }
 
     modal := Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: max(28px, (parent.height - self.height) / 2 - 18px);
+        // On whole physical pixels, or the text turns blurry.
+        property <length> pixel: 1phx;
+        x: round((parent.width - self.width) / 2 / self.pixel) * self.pixel;
+        y: round(max(28px, (parent.height - self.height) / 2 - 18px) / self.pixel) * self.pixel;
         width: min(420px, parent.width - 40px);
         height: content.preferred-height;
         border-radius: 10px;

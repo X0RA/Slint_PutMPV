@@ -14,6 +14,9 @@ import { SplashPage } from "./pages/splash.slint";
 import { CodePage } from "./pages/code.slint";
 import { FilesPage } from "./pages/files.slint";
 import { SettingsPage } from "./pages/settings.slint";
+import { Downloads, DownloadRow } from "./downloads.slint";
+import { DownloadsPage } from "./pages/downloads.slint";
+import { DownloadSettings } from "./components/download-settings.slint";
 import { TransfersPage, AddTransferOverlay, ConfirmCancelOverlay } from "./pages/transfers.slint";
 import { MediaPage, MediaItem, MediaHeroItem, MediaHeroBadge, MediaResumeItem } from "./pages/media.slint";
 import { MoviePage, MoviePerson } from "./pages/movie.slint";
@@ -22,6 +25,8 @@ import { TvShowPage } from "./pages/tvshow.slint";
 import { PlayerPage } from "./pages/player.slint";
 import { PlayerSettingsDefaults } from "./components/player/player-settings-panel.slint";
 import { FileItem, MetadataItem, PathSegment, LocalDataRow, PlayerPlaylistItem, PlayerTrack, TransferItem, MagnetItem, TvSeasonTab, TvEpisodeRow, TvCreatorChip, TvHeroBadge, TvDetailItem, DiscoverItem, DiscoverDetailItem, SearchResultItem, SyncProfileRow } from "./types.slint";
+
+export { Downloads, DownloadRow }
 
 export component AppWindow inherits Window {
     title: "PutMPV";
@@ -78,6 +83,9 @@ export component AppWindow inherits Window {
     function nav_transfers() {
         root.view = 5;
         root.transfers_refresh();
+    }
+    function nav_downloads() {
+        root.view = 13;
     }
     function nav_trash() {
         root.view = 3;
@@ -165,6 +173,10 @@ export component AppWindow inherits Window {
             root.global_search_open = false;
             root.logout_confirm_open = false;
             root.delete_confirm_open = false;
+            Downloads.confirm_open = false;
+        }
+        if (root.view != 13) {
+            Downloads.settings_open = false;
         }
         if (root.view < 3) {
             root.global_search_query = "";
@@ -544,7 +556,7 @@ export component AppWindow inherits Window {
 
         KeyBinding {
             keys: @keys(Control + K);
-            enabled: root.view >= 3 && root.view != 7 && root.files_input_action == "" && !root.logout_confirm_open && !root.delete_confirm_open;
+            enabled: root.view >= 3 && root.view != 7 && root.files_input_action == "" && !root.logout_confirm_open && !root.delete_confirm_open && !Downloads.settings_open;
             activated => {
                 if (root.global_search_open) {
                     root.global_search_open = false;
@@ -764,6 +776,13 @@ export component AppWindow inherits Window {
         cancel_dismiss => { root.transfers_cancel_dismiss(); }
         clear_completed => { root.transfers_clear_completed(); }
         go_to_file(file_id, parent_id) => { root.transfers_go_to_file(file_id, parent_id); }
+    }
+
+    if (root.view == 13) : downloads := DownloadsPage {
+        x: root.active_sidebar_width;
+        y: root.active_nav_height;
+        width: parent.width - root.active_sidebar_width;
+        height: parent.height - root.active_nav_height;
     }
 
     if (root.view == 9 || root.view == 11) : discover := DiscoverPage {
@@ -1113,6 +1132,7 @@ export component AppWindow inherits Window {
         open_global_search => { root.nav_global_search(); }
         go_files => { root.nav_files(); }
         go_transfers => { root.nav_transfers(); }
+        go_downloads => { root.nav_downloads(); }
         go_trash => { root.nav_trash(); }
         go_settings => { root.nav_settings(); }
         logout => { root.logout_confirm_open = true; }
@@ -1143,6 +1163,7 @@ export component AppWindow inherits Window {
         open_global_search => { root.nav_global_search(); }
         go_files => { root.nav_files(); }
         go_transfers => { root.nav_transfers(); }
+        go_downloads => { root.nav_downloads(); }
         go_trash => { root.nav_trash(); }
         go_settings => { root.nav_settings(); }
         logout => { root.logout_confirm_open = true; }
@@ -1212,6 +1233,34 @@ export component AppWindow inherits Window {
         }
         dismiss => {
             root.delete_confirm_open = false;
+            app-scope.focus();
+        }
+    }
+
+    if (Downloads.settings_open && root.view == 13) : DownloadSettings {
+        width: parent.width;
+        height: parent.height;
+        dismiss => {
+            Downloads.settings_open = false;
+            app-scope.focus();
+        }
+    }
+
+    if (Downloads.confirm_open && root.view >= 3 && root.view != 7) : downloads-modal := ConfirmOverlay {
+        width: parent.width;
+        height: parent.height;
+        title: Downloads.confirm_title;
+        subject: Downloads.confirm_subject;
+        message: Downloads.confirm_message;
+        confirm_label: Downloads.confirm_label;
+        confirm_icon: "trash";
+        confirm => {
+            Downloads.confirm_open = false;
+            app-scope.focus();
+            Downloads.confirmed();
+        }
+        dismiss => {
+            Downloads.confirm_open = false;
             app-scope.focus();
         }
     }

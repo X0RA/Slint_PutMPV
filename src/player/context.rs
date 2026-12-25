@@ -2,6 +2,7 @@
 //! `SearchContext` for external subtitle search) from local metadata stores.
 use std::sync::Arc;
 
+use crate::downloads::library::Library;
 use crate::metadata::tmdb::TVSeasonDetails;
 use crate::metadata::tvmaze::{TVMazeEpisode, TVMazeSeason, TVMazeShow};
 use crate::putio::types::DirectoryNode;
@@ -20,6 +21,8 @@ pub struct PlaybackMetadataStores {
     pub matched: Arc<MatchedStore>,
     pub tmdb: Arc<TMDBStore>,
     pub tvmaze: Arc<TVMazeStore>,
+    /// Downloaded copies to play instead of streaming.
+    pub library: Arc<Library>,
 }
 
 pub(super) struct ResolvedPlaybackContext {

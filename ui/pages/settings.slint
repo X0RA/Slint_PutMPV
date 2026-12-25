@@ -5,6 +5,7 @@ import { MetadataSettingsPanel } from "../components/settings/metadata.slint";
 import { WatchSyncSettingsPanel } from "../components/settings/watch-sync.slint";
 import { UpdateSettingsPanel } from "../components/settings/updates.slint";
 import { Icon } from "../components/icons.slint";
+import { Downloads } from "../downloads.slint";
 import { LocalDataRow, MetadataItem, SyncProfileRow } from "../types.slint";
 
 component SettingsHead inherits VerticalLayout {
@@ -442,6 +443,45 @@ export component SettingsPage inherits Rectangle {
                                 label: "Show Watchlist";
                                 checked: root.watchlist_enabled;
                                 toggled(v) => { root.watchlist_enabled_changed(v); }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: dl-card.preferred-height;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.panel;
+                    clip: true;
+                    dl-card := VerticalLayout {
+                        width: parent.width;
+                        SettingsRow {
+                            label: "Show Downloads";
+                            hint: "Adds the Downloads tab and download buttons. Turning it off keeps your files, and they still play from this computer.";
+                            ToggleSwitch {
+                                label: "Show Downloads";
+                                checked: Downloads.enabled;
+                                toggled(v) => { Downloads.set_enabled(v); }
+                            }
+                        }
+                        SettingsRow {
+                            label: "Library folder";
+                            hint: Downloads.library_dir == ""
+                                ? "Where downloads are saved on this computer. Not chosen yet."
+                                : Downloads.library_dir;
+                            show_divider: false;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                if Downloads.library_dir != "" : ButtonChip {
+                                    label: "Open";
+                                    clicked => { Downloads.open_library(); }
+                                }
+                                ButtonChip {
+                                    label: Downloads.library_dir == "" ? "Choose folder" : "Change";
+                                    icon_name: "folder";
+                                    clicked => { Downloads.choose_library(); }
+                                }
                             }
                         }
                     }

@@ -3,6 +3,7 @@
 
 pub(crate) mod auth;
 mod discover;
+mod downloads;
 mod episode_playback;
 pub(crate) mod files;
 pub(crate) mod magnets;
@@ -53,6 +54,7 @@ pub(crate) const VIEW_MEDIA: i32 = 4;
 pub(crate) const VIEW_TV_SHOW: i32 = 8;
 pub(crate) const VIEW_MOVIE: i32 = 10;
 pub(crate) const VIEW_TORRENTS: i32 = 12;
+pub(crate) const VIEW_DOWNLOADS: i32 = 13;
 pub(crate) const VIEW_PLAYER: i32 = 7;
 pub(crate) const VIEW_SPLASH_AFTER_RESET: i32 = VIEW_SPLASH;
 
@@ -73,6 +75,7 @@ pub(crate) struct Services {
     pub watchlist_store: Arc<std::sync::RwLock<WatchlistStore>>,
     pub watchlist_sync: Arc<crate::sync::watchlist_sync::WatchlistSyncService>,
     pub track_prefs: Arc<std::sync::RwLock<TrackPrefsStore>>,
+    pub downloads: Arc<crate::downloads::DownloadService>,
     pub client: PutioClient,
     pub rt: Arc<Runtime>,
 }
@@ -257,6 +260,7 @@ pub(crate) fn install(app: &AppWindow, ctx: &UiCtx) {
     );
 
     movie::install(app, &ctx.services);
+    downloads::install(app, &ctx.services, &ctx.state, &ctx.embedded_player);
 
     tv_show::install(
         app,

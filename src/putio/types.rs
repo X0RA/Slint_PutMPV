@@ -28,6 +28,9 @@ pub struct PutIoFile {
     pub icon: Option<String>,
     #[serde(default)]
     pub is_mp4_available: bool,
+    /// CRC32 of the whole file, in hex. Missing for folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crc32: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

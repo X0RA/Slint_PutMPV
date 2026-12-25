@@ -52,6 +52,19 @@ pub struct ConfigFile {
     pub watchlist_enabled: bool,
     #[serde(default)]
     pub show_discover: bool,
+    #[serde(default = "default_show_downloads")]
+    pub show_downloads: bool,
+    /// Folder downloads are saved to. Empty until one is chosen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub library_dir: String,
+    #[serde(default = "default_downloads_at_once")]
+    pub downloads_at_once: usize,
+    /// Connections used for each download.
+    #[serde(default = "default_download_connections")]
+    pub download_connections: usize,
+    /// In MB per second for all downloads together, zero for no limit.
+    #[serde(default)]
+    pub download_speed_limit_mb: u32,
     #[serde(default = "default_show_episode_skip_buttons")]
     pub show_episode_skip_buttons: bool,
     /// Navigation as a bar across the top instead of the left sidebar.
@@ -69,6 +82,18 @@ fn default_files_sort_descending() -> bool {
 
 fn default_show_episode_skip_buttons() -> bool {
     true
+}
+
+fn default_show_downloads() -> bool {
+    true
+}
+
+fn default_downloads_at_once() -> usize {
+    2
+}
+
+fn default_download_connections() -> usize {
+    4
 }
 
 fn default_auto_fetch_metadata() -> bool {
@@ -106,6 +131,11 @@ impl Default for ConfigFile {
             auto_fetch_metadata: true,
             watchlist_enabled: false,
             show_discover: false,
+            show_downloads: true,
+            library_dir: String::new(),
+            downloads_at_once: default_downloads_at_once(),
+            download_connections: default_download_connections(),
+            download_speed_limit_mb: 0,
             show_episode_skip_buttons: true,
             top_nav: true,
         }
@@ -396,6 +426,56 @@ impl ConfigStore {
 
     pub fn set_show_discover(&self, enabled: bool) -> Result<()> {
         self.update(|guard| guard.show_discover = enabled)
+    }
+
+    pub fn show_downloads(&self) -> bool {
+        self.inner.lock().unwrap().show_downloads
+    }
+
+    pub fn set_show_downloads(&self, enabled: bool) -> Result<()> {
+        self.update(|guard| guard.show_downloads = enabled)
+    }
+
+    pub fn downloads_at_once(&self) -> usize {
+        self.inner.lock().unwrap().downloads_at_once.clamp(1, 5)
+    }
+
+    pub fn set_downloads_at_once(&self, count: usize) -> Result<()> {
+        self.update(|guard| guard.downloads_at_once = count.clamp(1, 5))
+    }
+
+    pub fn download_connections(&self) -> usize {
+        self.inner.lock().unwrap().download_connections.clamp(1, 16)
+    }
+
+    pub fn set_download_connections(&self, count: usize) -> Result<()> {
+        self.update(|guard| guard.download_connections = count.clamp(1, 16))
+    }
+
+    pub fn download_speed_limit_mb(&self) -> u32 {
+        self.inner.lock().unwrap().download_speed_limit_mb
+    }
+
+    /// In bytes per second, zero for no limit.
+    pub fn download_speed_limit(&self) -> u64 {
+        u64::from(self.download_speed_limit_mb()) * 1024 * 1024
+    }
+
+    pub fn set_download_speed_limit_mb(&self, megabytes: u32) -> Result<()> {
+        self.update(|guard| guard.download_speed_limit_mb = megabytes)
+    }
+
+    /// Where downloads go, once the user has chosen a folder.
+    pub fn library_dir(&self) -> Option<PathBuf> {
+        let guard = self.inner.lock().unwrap();
+        (!guard.library_dir.is_empty()).then(|| PathBuf::from(&guard.library_dir))
+    }
+
+    pub fn set_library_dir(&self, dir: &Path) -> Result<()> {
+        let dir = dir
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("the folder name contains unsupported characters"))?;
+        self.update(|guard| guard.library_dir = dir.to_owned())
     }
 
     pub fn show_episode_skip_buttons(&self) -> bool {

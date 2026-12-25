@@ -1,0 +1,452 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Downloads, DownloadRow } from "../downloads.slint";
+import { ButtonChip, SearchField } from "../components/primitives.slint";
+import { Icon } from "../components/icons.slint";
+
+component RowButton inherits Rectangle {
+    in property <string> icon_name;
+    in property <string> label;
+    in property <bool> danger: false;
+    callback clicked();
+
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    background: touch.has-hover ? (root.danger ? #f8717124 : Theme.surface_higher) : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        name: root.icon_name;
+        icon_size: 13px;
+        tint: touch.has-hover ? (root.danger ? Theme.danger : Theme.text) : Theme.text_mute;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Row inherits Rectangle {
+    in property <DownloadRow> item;
+    in property <bool> last: false;
+
+    private property <color> tone:
+        root.item.state == 2 ? Theme.success :
+        root.item.state == 3 ? Theme.danger :
+        root.item.state == 1 ? Theme.warning :
+        root.item.state == 0 ? Theme.accent :
+        Theme.text_mute;
+    private property <length> indent: root.item.nested ? 34px : 0px;
+    private property <bool> show_bar: root.item.state != 2 && root.item.state != 5;
+
+    background: root.item.nested ? #ffffff03 : transparent;
+
+    if root.item.is_group : TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Downloads.toggle_group(root.item.id); }
+    }
+
+    HorizontalLayout {
+        padding-left: 16px + root.indent;
+        padding-right: 14px;
+        spacing: 12px;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: root.item.nested ? 28px : 36px;
+                height: self.width;
+                border-radius: root.item.nested ? 7px : 9px;
+                border-width: 1px;
+                border-color: root.tone.with-alpha(0.3);
+                background: root.tone.with-alpha(0.1);
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: root.item.state == 2 ? "check" :
+                        root.item.state == 3 ? "close" :
+                        root.item.state == 4 ? "pause" :
+                        root.item.state == 0 ? (root.item.is_group ? "folder" : "download") :
+                        "clock";
+                    icon_size: root.item.nested ? 12px : 14px;
+                    tint: root.tone;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 5px;
+
+            Text {
+                min-width: 0px;
+                text: root.item.title;
+                color: Theme.text;
+                font-size: root.item.nested ? 12.5px : 13.5px;
+                font-weight: root.item.nested ? 500 : 600;
+                font-family: Theme.ui_font;
+                overflow: elide;
+            }
+
+            Text {
+                min-width: 0px;
+                text: root.item.meta;
+                color: root.item.state == 3 ? Theme.danger : (root.item.state == 1 ? Theme.warning : Theme.text_mute);
+                font-size: 11.5px;
+                font-family: Theme.ui_font;
+                overflow: elide;
+            }
+
+            if root.show_bar : Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.surface_higher;
+                clip: true;
+                accessible-role: progress-indicator;
+                accessible-label: root.item.title;
+                accessible-value: round(root.item.progress * 100) + "%";
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(root.item.progress, 0, 1);
+                    border-radius: 2px;
+                    background: root.tone;
+                }
+            }
+        }
+
+        if root.show_bar : Text {
+            width: 40px;
+            text: floor(root.item.progress * 100) + "%";
+            color: Theme.text_dim;
+            font-size: 11px;
+            font-weight: 600;
+            font-family: Theme.mono_font;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        HorizontalLayout {
+            spacing: 2px;
+            if root.item.can_play : VerticalLayout {
+                alignment: center;
+                RowButton {
+                    icon_name: "play";
+                    label: "Play";
+                    clicked => { Downloads.play(root.item.id); }
+                }
+            }
+            if root.item.can_pause : VerticalLayout {
+                alignment: center;
+                RowButton {
+                    icon_name: "pause";
+                    label: "Pause";
+                    clicked => { Downloads.pause(root.item.id); }
+                }
+            }
+            if root.item.can_resume : VerticalLayout {
+                alignment: center;
+                RowButton {
+                    icon_name: root.item.state == 3 ? "refresh" : "download";
+                    label: root.item.state == 3 ? "Try again" : "Resume";
+                    clicked => { Downloads.resume(root.item.id); }
+                }
+            }
+            if root.item.on_device : VerticalLayout {
+                alignment: center;
+                RowButton {
+                    icon_name: "trash";
+                    label: "Remove local copy";
+                    danger: true;
+                    clicked => { Downloads.remove_local(root.item.id); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                RowButton {
+                    icon_name: "close";
+                    label: root.item.state == 2 ? "Remove from list" : "Cancel download";
+                    danger: root.item.state != 2;
+                    clicked => { Downloads.remove(root.item.id); }
+                }
+            }
+            if root.item.is_group : VerticalLayout {
+                alignment: center;
+                Icon {
+                    name: root.item.expanded ? "chevron-down" : "chevron-right";
+                    icon_size: 14px;
+                    tint: Theme.text_mute;
+                }
+            }
+        }
+    }
+
+    if !root.last : Rectangle {
+        x: 16px;
+        y: parent.height - 1px;
+        width: parent.width - 32px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+export component DownloadsPage inherits FocusScope {
+    private property <bool> compact: self.width <= 900px;
+    private property <length> gutter: root.width < 900px ? 16px : 28px;
+    private property <length> row_height: 72px;
+
+    focus-on-click: false;
+    init => { Downloads.refresh(); }
+    key-pressed(event) => {
+        if (event.text == "/") {
+            search.focus_input();
+            return accept;
+        }
+        if (event.text == Key.Escape && Downloads.query != "") {
+            Downloads.query = "";
+            Downloads.refresh();
+            search.blur();
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle { background: Theme.bg; }
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 64px;
+
+        HorizontalLayout {
+            padding-left: root.gutter;
+            padding-right: root.gutter;
+            spacing: 8px;
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                min-width: 90px;
+                max-width: 340px;
+                search := SearchField {
+                    height: 36px;
+                    text <=> Downloads.query;
+                    placeholder: root.compact ? "Filter…" : "Filter downloads…";
+                    shortcut: root.compact ? "" : "/";
+                    edited => { Downloads.refresh(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 36px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: #26262E;
+                    background: #121217;
+
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        for tab[index] in [
+                            { label: "All", count: Downloads.total_count },
+                            { label: "Active", count: Downloads.active_count },
+                            { label: root.compact ? "Done" : "Completed", count: Downloads.done_count },
+                            { label: "Failed", count: Downloads.failed_count },
+                        ] : pill := Rectangle {
+                            property <bool> is_on: Downloads.filter == index;
+                            border-radius: 5px;
+                            background: self.is_on ? #24242C : (pill-touch.has-hover ? #ffffff08 : transparent);
+                            accessible-role: AccessibleRole.tab;
+                            accessible-label: tab.label;
+                            accessible-action-default => { pill-touch.clicked(); }
+
+                            HorizontalLayout {
+                                padding-left: root.compact ? 7px : 12px;
+                                padding-right: root.compact ? 7px : 12px;
+                                spacing: 6px;
+                                Text {
+                                    text: tab.label;
+                                    color: pill.is_on ? #EDEDF2 : #9A9AA6;
+                                    font-size: 13px;
+                                    font-weight: pill.is_on ? 600 : 500;
+                                    vertical-alignment: center;
+                                    font-family: Theme.ui_font;
+                                }
+                                Text {
+                                    text: tab.count;
+                                    color: pill.is_on ? Theme.accent : #7E7E8A;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                    font-family: Theme.mono_font;
+                                }
+                            }
+
+                            pill-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    Downloads.filter = index;
+                                    Downloads.refresh();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.compact ? "" : Downloads.status;
+                color: Theme.text_mute;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+                font-family: Theme.ui_font;
+            }
+
+            if Downloads.can_pause_all : VerticalLayout {
+                alignment: center;
+                ButtonChip {
+                    height: 36px;
+                    label: "Pause all";
+                    icon_name: "pause";
+                    clicked => { Downloads.pause_all(); }
+                }
+            }
+            if !Downloads.can_pause_all && Downloads.can_resume_all : VerticalLayout {
+                alignment: center;
+                ButtonChip {
+                    height: 36px;
+                    label: "Resume all";
+                    icon_name: "download";
+                    clicked => { Downloads.resume_all(); }
+                }
+            }
+            if Downloads.done_count > 0 : VerticalLayout {
+                alignment: center;
+                ButtonChip {
+                    height: 36px;
+                    label: root.compact ? "Clear" : "Clear completed";
+                    icon_name: "check";
+                    clicked => { Downloads.clear_done(); }
+                }
+            }
+            if Downloads.library_dir != "" : VerticalLayout {
+                alignment: center;
+                ButtonChip {
+                    height: 36px;
+                    label: root.compact ? "Folder" : "Open folder";
+                    icon_name: "folder";
+                    clicked => { Downloads.open_library(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                settings-button := ButtonChip {
+                    width: 36px;
+                    height: 36px;
+                    icon_name: "settings";
+                    accessible-role: button;
+                    accessible-label: "Download settings";
+                    accessible-action-default => { Downloads.settings_open = true; }
+                    clicked => { Downloads.settings_open = true; }
+                }
+            }
+        }
+
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: #1A1A20;
+        }
+    }
+
+    if Downloads.rows.length == 0 : Rectangle {
+        y: 64px;
+        height: parent.height - 64px;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 14px;
+            padding: 24px;
+
+            HorizontalLayout {
+                alignment: center;
+                Icon { name: "hard-drive"; icon_size: 34px; tint: Theme.text_faint; }
+            }
+            Text {
+                text: Downloads.total_count > 0 ? "Nothing matches this filter" : "No downloads yet";
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                font-family: Theme.ui_font;
+            }
+            if Downloads.total_count == 0 : Text {
+                text: Downloads.library_dir == ""
+                    ? "Choose a folder on this computer, then download files and folders from Files or Media."
+                    : "Use Download on a file or folder in Files, or on a movie, season or episode in Media. Downloads play from this computer.";
+                color: Theme.text_dim;
+                font-size: 13px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                font-family: Theme.ui_font;
+            }
+            if Downloads.library_dir == "" : HorizontalLayout {
+                alignment: center;
+                ButtonChip {
+                    height: 36px;
+                    label: "Choose library folder";
+                    icon_name: "folder";
+                    primary: true;
+                    clicked => { Downloads.choose_library(); }
+                }
+            }
+        }
+    }
+
+    if Downloads.rows.length > 0 : Rectangle {
+        x: root.gutter;
+        y: 80px;
+        width: parent.width - root.gutter * 2;
+        height: min(parent.height - 96px, Downloads.rows.length * root.row_height + 2px);
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: 12px;
+        background: Theme.panel;
+        clip: true;
+
+        view := ScrollView {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            viewport-width: self.visible-width;
+            viewport-height: Downloads.rows.length * root.row_height;
+
+            // Only the rows in sight exist; a folder can hold thousands of files.
+            property <int> first: clamp(floor(-self.viewport-y / root.row_height), 0, max(0, Downloads.rows.length - 1));
+            property <int> capacity: ceil(self.visible-height / root.row_height) + 1;
+            for slot in max(0, min(view.capacity, Downloads.rows.length - view.first)) : Row {
+                property <int> index: view.first + slot;
+                x: 0px;
+                y: index * root.row_height;
+                width: view.visible-width;
+                height: root.row_height;
+                item: Downloads.rows[index];
+                last: index == Downloads.rows.length - 1;
+            }
+        }
+    }
+}
